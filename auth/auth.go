@@ -1,0 +1,320 @@
+// Package auth implements encrypted cookie sessions, JWT for APIs, session
+// revocation and route guards.
+//
+// Sessions: the identity is serialized and encrypted with AES-256-GCM
+// (authenticated encryption: the client can neither read nor modify it) using
+// a key derived from APP_KEY. Every session has an id that can be revoked
+// (logout, "close all sessions").
+//
+// APIs: IssueToken returns a JWT (HS256) for mobile apps / scripts that send
+// "Authorization: Bearer <token>". Current() accepts the cookie and Bearer.
+package auth
+
+import (
+	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/seip25/bluebird-go/config"
+)
+
+// Identity is the data stored in a session or token. Keep it small: it
+// travels in every request.
+type Identity struct {
+	ID          int64          `json:"id"`
+	Role        string         `json:"role,omitempty"`
+	Name        string         `json:"name,omitempty"`
+	Email       string         `json:"email,omitempty"`
+	Permissions []string       `json:"perms,omitempty"`
+	Data        map[string]any `json:"data,omitempty"`
+	SessionID   string         `json:"sid,omitempty"`
+	IssuedAt    int64          `json:"iat,omitempty"`
+	ExpiresAt   int64          `json:"exp,omitempty"`
+}
+
+// HasRole reports whether the identity has one of roles.
+func (i *Identity) HasRole(roles ...string) bool {
+	if i == nil {
+		return false
+	}
+	for _, r := range roles {
+		if strings.EqualFold(i.Role, r) {
+			return true
+		}
+	}
+	return false
+}
+
+// Can reports whether the identity has a permission. "*" grants everything
+// and "users.*" grants "users.edit", "users.delete"…
+func (i *Identity) Can(perm string) bool {
+	if i == nil {
+		return false
+	}
+	for _, p := range i.Permissions {
+		if p == "*" || p == perm {
+			return true
+		}
+		if strings.HasSuffix(p, ".*") && strings.HasPrefix(perm, strings.TrimSuffix(p, "*")) {
+			return true
+		}
+	}
+	return false
+}
+
+// Expires returns the expiration time.
+func (i *Identity) Expires() time.Time { return time.Unix(i.ExpiresAt, 0) }
+
+// ErrNoKey is returned when APP_KEY is missing or too short in production.
+var ErrNoKey = errors.New("auth: APP_KEY is not configured (run `key:generate` and put it in .env); at least 32 characters")
+
+var (
+	keyMu     sync.Mutex
+	devKey    []byte
+	warnedKey bool
+)
+
+func masterKey() ([]byte, error) {
+	k := config.Get("APP_KEY", config.Get("JWT_SECRET"))
+	k = strings.TrimPrefix(k, "base64:")
+	if len(k) >= 32 {
+		return []byte(k), nil
+	}
+	if config.IsProduction() {
+		return nil, ErrNoKey
+	}
+	keyMu.Lock()
+	defer keyMu.Unlock()
+	if devKey == nil {
+		devKey = make([]byte, 32)
+		_, _ = rand.Read(devKey)
+	}
+	if !warnedKey {
+		warnedKey = true
+		slog.Warn("auth: APP_KEY missing or shorter than 32 chars; using a temporary key (sessions are lost on restart)")
+	}
+	return devKey, nil
+}
+
+func derive(purpose string) ([]byte, error) {
+	k, err := masterKey()
+	if err != nil {
+		return nil, err
+	}
+	m := hmac.New(sha256.New, k)
+	m.Write([]byte("bluebird:" + purpose))
+	return m.Sum(nil), nil
+}
+
+var b64 = base64.RawURLEncoding
+
+// Encrypt seals any value with AES-256-GCM (key derived from APP_KEY).
+func Encrypt(v any) (string, error) {
+	key, err := derive("session")
+	if err != nil {
+		return "", err
+	}
+	plain, err := json.Marshal(v)
+	if err != nil {
+		return "", err
+	}
+	block, _ := aes.NewCipher(key)
+	gcm, _ := cipher.NewGCM(block)
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return "", err
+	}
+	sealed := gcm.Seal(nonce, nonce, plain, []byte("bluebird-v1"))
+	return "v1." + b64.EncodeToString(sealed), nil
+}
+
+// Decrypt opens a value sealed by Encrypt.
+func Decrypt(token string, v any) error {
+	key, err := derive("session")
+	if err != nil {
+		return err
+	}
+	raw, ok := strings.CutPrefix(token, "v1.")
+	if !ok {
+		return errors.New("auth: invalid token")
+	}
+	data, err := b64.DecodeString(raw)
+	if err != nil {
+		return errors.New("auth: invalid token")
+	}
+	block, _ := aes.NewCipher(key)
+	gcm, _ := cipher.NewGCM(block)
+	if len(data) < gcm.NonceSize() {
+		return errors.New("auth: invalid token")
+	}
+	plain, err := gcm.Open(nil, data[:gcm.NonceSize()], data[gcm.NonceSize():], []byte("bluebird-v1"))
+	if err != nil {
+		return errors.New("auth: invalid token")
+	}
+	return json.Unmarshal(plain, v)
+}
+
+func newSessionID() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
+}
+
+// ─── Login / logout ──────────────────────────────────────────────────────────
+
+// Options for Login.
+type Options struct {
+	TTL        time.Duration // default SESSION_TTL or 7 days
+	CookieName string        // default SESSION_COOKIE or "bb_session"
+}
+
+// CookieName returns the session cookie name.
+func CookieName() string { return config.Get("SESSION_COOKIE", "bb_session") }
+
+func ttl(o Options) time.Duration {
+	if o.TTL > 0 {
+		return o.TTL
+	}
+	return config.Duration("SESSION_TTL", 7*24*time.Hour)
+}
+
+// Login creates a session for id and writes the cookie. Returns the token
+// (also usable as Bearer).
+func Login(w http.ResponseWriter, id Identity, opts ...Options) (string, error) {
+	var o Options
+	if len(opts) > 0 {
+		o = opts[0]
+	}
+	d := ttl(o)
+	now := time.Now()
+	id.SessionID = newSessionID()
+	id.IssuedAt = now.Unix()
+	id.ExpiresAt = now.Add(d).Unix()
+	token, err := Encrypt(id)
+	if err != nil {
+		return "", err
+	}
+	name := o.CookieName
+	if name == "" {
+		name = CookieName()
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name: name, Value: token, Path: "/", MaxAge: int(d.Seconds()), Expires: now.Add(d),
+		HttpOnly: true, Secure: config.SecureCookies(), SameSite: http.SameSiteLaxMode,
+	})
+	return token, nil
+}
+
+// Logout revokes the current session and deletes the cookie.
+func Logout(w http.ResponseWriter, r *http.Request) {
+	if id := Current(r); id != nil && id.SessionID != "" {
+		_ = Revoke(id.SessionID, id.Expires())
+	}
+	http.SetCookie(w, &http.Cookie{Name: CookieName(), Value: "", Path: "/", MaxAge: -1, Expires: time.Unix(0, 0),
+		HttpOnly: true, Secure: config.SecureCookies(), SameSite: http.SameSiteLaxMode})
+}
+
+// Parse decodes a session token or JWT and checks expiration and revocation.
+func Parse(token string) (*Identity, error) {
+	var id Identity
+	var err error
+	if strings.HasPrefix(token, "v1.") {
+		err = Decrypt(token, &id)
+	} else {
+		var p *Identity
+		p, err = VerifyJWT(token)
+		if p != nil {
+			id = *p
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	if id.ExpiresAt != 0 && time.Now().Unix() > id.ExpiresAt {
+		return nil, errors.New("auth: session expired")
+	}
+	if id.SessionID != "" && IsRevoked(id.SessionID) {
+		return nil, errors.New("auth: session revoked")
+	}
+	return &id, nil
+}
+
+type ctxKey struct{}
+
+type ctxValue struct {
+	once sync.Once
+	id   *Identity
+	r    *http.Request
+}
+
+// TokenFromRequest returns the Bearer token or the session cookie.
+func TokenFromRequest(r *http.Request) string {
+	if h := r.Header.Get("Authorization"); len(h) > 7 && strings.EqualFold(h[:7], "bearer ") {
+		return strings.TrimSpace(h[7:])
+	}
+	if c, err := r.Cookie(CookieName()); err == nil {
+		return c.Value
+	}
+	return ""
+}
+
+// Current returns the authenticated identity or nil. The result is cached
+// per request when the Middleware is installed.
+func Current(r *http.Request) *Identity {
+	if r == nil {
+		return nil
+	}
+	if v, ok := r.Context().Value(ctxKey{}).(*ctxValue); ok {
+		v.once.Do(func() { v.id = fromRequest(v.r) })
+		return v.id
+	}
+	return fromRequest(r)
+}
+
+// FromContext returns the identity loaded by Middleware for a context.
+func FromContext(ctx context.Context) *Identity {
+	if v, ok := ctx.Value(ctxKey{}).(*ctxValue); ok {
+		v.once.Do(func() { v.id = fromRequest(v.r) })
+		return v.id
+	}
+	return nil
+}
+
+func fromRequest(r *http.Request) *Identity {
+	token := TokenFromRequest(r)
+	if token == "" {
+		return nil
+	}
+	id, err := Parse(token)
+	if err != nil {
+		return nil
+	}
+	return id
+}
+
+// Middleware makes the identity available (lazily decoded once per request).
+func Middleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		v := &ctxValue{r: r}
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, v)))
+	})
+}
+
+// WithIdentity returns a context carrying id (tests, background jobs).
+func WithIdentity(ctx context.Context, id *Identity) context.Context {
+	v := &ctxValue{id: id}
+	v.once.Do(func() {})
+	return context.WithValue(ctx, ctxKey{}, v)
+}

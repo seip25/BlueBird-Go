@@ -1,0 +1,96 @@
+package handlers
+
+import (
+	"errors"
+	"strings"
+
+	bluebird "github.com/seip25/bluebird-go"
+	"github.com/seip25/bluebird-go/auth"
+	"github.com/seip25/bluebird-go/hash"
+	"github.com/seip25/bluebird-go/model"
+	"github.com/seip25/bluebird-go/render"
+	"github.com/seip25/bluebird-go/validate"
+
+	"[[.Module]]/app/models"
+)
+
+type loginInput struct {
+	Email    string `json:"email" validate:"trim,lower,required,email" label:"Email"`
+	Password string `json:"password" validate:"required" label:"Contraseña"`
+	From     string `json:"from"`
+}
+
+type registerInput struct {
+	Name     string `json:"name" validate:"trim,required,min=2,max=150" label:"Nombre"`
+	Email    string `json:"email" validate:"trim,lower,required,email" label:"Email"`
+	Password string `json:"password" validate:"required,password" label:"Contraseña"`
+	Confirm  string `json:"password_confirmation" validate:"required,match=Password" label:"Confirmación"`
+}
+
+// LoginPage shows the login form.
+func LoginPage(c *bluebird.Ctx) error {
+	return c.Render("login", bluebird.M{"from": c.Query("from")}, render.Title("auth.login"), render.NoIndex())
+}
+
+// Login checks the credentials and starts a session.
+func Login(c *bluebird.Ctx) error {
+	in, err := bluebird.Bind[loginInput](c)
+	if err != nil {
+		return c.FormError("login", err, bluebird.M{"Old": in}, render.Title("auth.login"))
+	}
+	user, err := model.Query[models.User](c).WithHidden().WhereEq("email", in.Email).First()
+	if err != nil || !user.Active || !hash.Verify(in.Password, user.Password) {
+		if err != nil && !errors.Is(err, model.ErrNotFound) {
+			return err
+		}
+		return c.FormError("login", validate.New("email", c.T("auth.invalid")), bluebird.M{"Old": in}, render.Title("auth.login"))
+	}
+	if hash.NeedsRehash(user.Password) { // migrated bcrypt/scrypt users get argon2id
+		user.Password = in.Password
+		_ = model.Update(c, &user, "password")
+	}
+	if _, err := c.Login(auth.Identity{ID: user.ID, Name: user.Name, Email: user.Email, Role: user.Role}); err != nil {
+		return err
+	}
+	return c.Redirect(safeRedirect(in.From, "/dashboard"))
+}
+
+// RegisterPage shows the sign up form.
+func RegisterPage(c *bluebird.Ctx) error {
+	return c.Render("register", nil, render.Title("auth.register"), render.NoIndex())
+}
+
+// Register creates the account and logs the user in.
+func Register(c *bluebird.Ctx) error {
+	in, err := bluebird.Bind[registerInput](c)
+	if err != nil {
+		return c.FormError("register", err, bluebird.M{"Old": in}, render.Title("auth.register"))
+	}
+	if exists, err := model.Exists[models.User](c, map[string]any{"email": in.Email}); err != nil {
+		return err
+	} else if exists {
+		return c.FormError("register", validate.New("email", c.T("auth.email_taken")), bluebird.M{"Old": in}, render.Title("auth.register"))
+	}
+	user := models.User{Name: in.Name, Email: in.Email, Password: in.Password} // hashed by the model
+	if err := model.Create(c, &user); err != nil {
+		return err
+	}
+	if _, err := c.Login(auth.Identity{ID: user.ID, Name: user.Name, Email: user.Email, Role: user.Role}); err != nil {
+		return err
+	}
+	return c.Redirect("/dashboard")
+}
+
+// Logout closes the session.
+func Logout(c *bluebird.Ctx) error {
+	c.Logout()
+	return c.Redirect("/")
+}
+
+// safeRedirect only allows local paths (prevents open redirects).
+func safeRedirect(to, fallback string) string {
+	if strings.HasPrefix(to, "/") && !strings.HasPrefix(to, "//") && !strings.HasPrefix(to, "/\\") {
+		return to
+	}
+	return fallback
+}

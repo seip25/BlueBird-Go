@@ -1,0 +1,17 @@
+package main
+
+import (
+	"embed"
+
+	"[[.Module]]/app"
+)
+
+// Everything the app needs is embedded: the binary is self-contained.
+// In debug mode (APP_DEBUG=true) the files on disk are used for live reload.
+//
+//go:embed resources public database/migrations database/seeds
+var files embed.FS
+
+func main() {
+	app.New(files).Run() // ./[[.Name]] serve | migrate | seed | desktop | help
+}

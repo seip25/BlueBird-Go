@@ -1,0 +1,31 @@
+package app
+
+import (
+	"time"
+
+	bluebird "github.com/seip25/bluebird-go"
+	"github.com/seip25/bluebird-go/auth"
+	"github.com/seip25/bluebird-go/ratelimit"
+
+	"[[.Module]]/app/handlers"
+)
+
+// Routes registers every route of the app.
+func Routes(a *bluebird.App) {
+	a.Get("/", handlers.Home).Name("home")
+
+	guest := a.Group("", auth.Guest())
+	guest.Get("/login", handlers.LoginPage).Name("login")
+	guest.Post("/login", handlers.Login, ratelimit.PerIP(5, time.Minute))
+	guest.Get("/register", handlers.RegisterPage).Name("register")
+	guest.Post("/register", handlers.Register, ratelimit.PerIP(5, time.Minute))
+	a.Post("/logout", handlers.Logout)
+
+	panel := a.Group("/dashboard", auth.Required())
+	panel.Get("", handlers.Dashboard).Name("dashboard")
+
+	api := a.Group("/api", auth.Required())
+	api.Get("/users", handlers.UsersAPI, auth.Role("admin"))
+
+	// bluebird:routes (no borrar: `bluebird make:crud` agrega rutas aquí)
+}

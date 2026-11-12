@@ -1,0 +1,23 @@
+{{/*
+  {{ template "ui/empty" (dict "title" "Sin pedidos" "text" "Cuando lleguen aparecerán aquí." "action" (safe "<a href='/orders/new'>Crear</a>")) }}
+  {{ template "ui/spinner" (dict "size" "lg") }}
+  {{ template "ui/theme-toggle" }}
+  {{ template "ui/avatar" (dict "name" "Ana María" "src" "") }}
+*/}}
+{{ define "ui/empty" }}
+<div class="flex flex-col items-center justify-center rounded-2xl border border-dashed border-slate-300 px-6 py-14 text-center dark:border-slate-700 {{ .class }}">
+  <div class="mb-3 text-4xl opacity-60">{{ or .icon "📭" }}</div>
+  <h3 class="font-semibold">{{ .title }}</h3>
+  {{ with .text }}<p class="mt-1 max-w-sm text-sm text-slate-500">{{ . }}</p>{{ end }}
+  {{ with .action }}<div class="mt-5">{{ . }}</div>{{ end }}
+</div>
+{{ end }}
+{{ define "ui/spinner" }}
+<svg class="animate-spin {{ if eq (print .size) "lg" }}h-8 w-8{{ else if eq (print .size) "sm" }}h-4 w-4{{ else }}h-6 w-6{{ end }} text-blue-600 {{ .class }}" viewBox="0 0 24 24" fill="none" aria-label="Cargando" role="status"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"></path></svg>
+{{ end }}
+{{ define "ui/theme-toggle" }}
+<button type="button" data-toggle="theme" class="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-slate-300 text-base hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800" aria-label="Cambiar tema"><span class="dark:hidden">🌙</span><span class="hidden dark:inline">☀️</span></button>
+{{ end }}
+{{ define "ui/avatar" }}
+{{ if .src }}<img src="{{ .src }}" alt="{{ .name }}" class="h-9 w-9 rounded-full object-cover {{ .class }}">{{ else }}<span class="inline-flex h-9 w-9 items-center justify-center rounded-full bg-blue-100 text-xs font-bold text-blue-700 dark:bg-blue-950 dark:text-blue-200 {{ .class }}">{{ initials .name }}</span>{{ end }}
+{{ end }}

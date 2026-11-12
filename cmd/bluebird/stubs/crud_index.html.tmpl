@@ -1,0 +1,7 @@
+<section class="mx-auto max-w-6xl space-y-6 px-4 py-10">
+  <div class="flex flex-wrap items-center justify-between gap-3">
+    <h1 class="text-3xl font-black tracking-tight">[[.Plural]]</h1>
+    {{ template "ui/button" (dict "text" "+ Nuevo" "href" "/[[.Table]]/new") }}
+  </div>
+  {{ datatable nil "id:ID,title:Título,active:Activo,created_at:Alta" (dict "id" "[[.Table]]-table" "url" "/api/[[.Table]]" "dataKey" "data" "editUrl" "/[[.Table]]/{id}/edit" "deleteUrl" "/api/[[.Table]]/{id}") }}
+</section>

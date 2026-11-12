@@ -1,0 +1,16 @@
+package models
+
+import "github.com/seip25/bluebird-go/model"
+
+// User is a registered user. One struct defines the table (db), the JSON
+// output (json) and the validation rules (validate).
+type User struct {
+	model.Base
+	Name     string `db:"name,size:150" json:"name" validate:"trim,required,min=2,max=150"`
+	Email    string `db:"email,unique" json:"email" validate:"trim,lower,required,email"`
+	Password string `db:"password,hidden,hash" json:"-" validate:"required,password"`
+	Role     string `db:"role,default:user,index" json:"role" bind:"-"`
+	Active   bool   `db:"active,default:true" json:"active" bind:"-"`
+}
+
+func init() { model.Register(&User{}) }

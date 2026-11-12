@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="{{ .Page.Lang }}">
+<head>
+  {{ template "bluebird/meta" . }}
+  {{ tailwind }}
+  <style>
+    /* View Transitions: fade between pages (bluebird.js swaps only <main>). */
+    ::view-transition-old(root), ::view-transition-new(root) { animation-duration: .18s; }
+    html[data-bb-loading] { cursor: progress; }
+  </style>
+  {{ block "head" . }}{{ end }}
+</head>
+<body data-layout="{{ .Layout }}" class="min-h-screen flex flex-col bg-slate-50 text-slate-900 antialiased dark:bg-slate-950 dark:text-slate-100 {{ .Page.BodyClass }}">
+  {{ template "components/nav" . }}
+  <main data-bb-outlet class="flex-1">{{ template "content" . }}{{ block "scripts" . }}{{ end }}</main>
+  <footer class="border-t border-slate-200 py-8 text-center text-sm text-slate-500 dark:border-slate-800">
+    © {{ now.Year }} {{ appName }} · {{ .T "footer.made" }}
+  </footer>
+  {{ bluebird }}
+  <script src="{{ asset "js/app.js" }}"></script>
+</body>
+</html>

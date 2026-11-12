@@ -1,0 +1,152 @@
+// Command bluebird is the development CLI of the BlueBird framework.
+//
+//	go install github.com/seip25/bluebird-go/cmd/bluebird@latest
+//
+//	bluebird new miapp              create a project (landing, login, dashboard)
+//	bluebird dev                    run with live reload
+//	bluebird make:model Post        (also: bluebird make model Post)
+//	bluebird make:crud Product      model + handlers + pages + routes
+//	bluebird make:migration         diff models ↔ database (runs `go run .`)
+//	bluebird css build              compile Tailwind without Node.js
+//	bluebird build --all            binaries for every platform in dist/
+//	bluebird deploy:init            systemd + nginx/caddy + certbot scripts
+//
+// Commands of the application binary (migrate, seed, routes, key:generate,
+// db:backup, serve, desktop…) are forwarded to `go run .`.
+package main
+
+import (
+	"embed"
+	"fmt"
+	"os"
+	"os/exec"
+	"runtime/debug"
+	"sort"
+	"strings"
+	"text/tabwriter"
+
+	"github.com/seip25/bluebird-go/config"
+)
+
+//go:embed all:skeleton all:stubs
+var templates embed.FS
+
+type command struct {
+	desc string
+	run  func(args []string) error
+}
+
+var commands map[string]command
+
+// App commands executed with `go run . <cmd>` inside the project.
+var forwarded = map[string]string{
+	"serve":            "Run the app (go run . serve)",
+	"desktop":          "Run the app as a desktop window",
+	"routes":           "List routes",
+	"migrate":          "Run pending migrations",
+	"migrate:status":   "Show migrations",
+	"migrate:rollback": "Revert the last batch",
+	"migrate:fresh":    "Drop all tables and migrate again",
+	"make:migration":   "Generate a migration from the models",
+	"make:seed":        "Create a SQL seed file",
+	"seed":             "Run seeds",
+	"key:generate":     "Generate APP_KEY (--write)",
+	"db:backup":        "Back up the SQLite database",
+}
+
+func init() {
+	commands = map[string]command{
+		"new":             {"Create a new project: new <name> [--module path] [--local ../bluebird-go]", cmdNew},
+		"make:model":      {"Create a model: make:model Post [--soft] [--uuid]", cmdMakeModel},
+		"make:handler":    {"Create a handler: make:handler Contact", cmdMakeHandler},
+		"make:middleware": {"Create a middleware: make:middleware Audit", cmdMakeMiddleware},
+		"make:page":       {"Create a page: make:page about", cmdMakePage},
+		"make:crud":       {"Create model + handlers + pages + routes: make:crud Product", cmdMakeCrud},
+		"make:ui":         {"Copy UI components to resources/views/components/ui [names…] [--force]", cmdMakeUI},
+		"dev":             {"Run with live reload (rebuilds on .go changes)", cmdDev},
+		"css":             {"Tailwind standalone: css build | css watch", cmdCSS},
+		"build":           {"Build the binary: build [--os linux --arch amd64] [--all] [--desktop] [--out dist]", cmdBuild},
+		"deploy:init":     {"Interactive: generate deploy/ (systemd, nginx|caddy, certbot, scripts)", cmdDeployInit},
+		"deploy":          {"Build and deploy to the server (deploy/deploy.sh)", cmdDeploy},
+		"deploy:rollback": {"Go back to the previous release (deploy/rollback.sh)", cmdRollback},
+		"version":         {"Show the CLI version", func([]string) error { fmt.Println("bluebird", cliVersion()); return nil }},
+		"help":            {"Show this help", func([]string) error { help(); return nil }},
+	}
+}
+
+func main() {
+	_ = config.Load(".")
+	args := os.Args[1:]
+	if len(args) == 0 {
+		help()
+		return
+	}
+	name := args[0]
+	args = args[1:]
+	// "make model X" → "make:model X", "migrate status" → "migrate:status".
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		joined := name + ":" + args[0]
+		if _, ok := commands[joined]; ok {
+			name, args = joined, args[1:]
+		} else if _, ok := forwarded[joined]; ok {
+			name, args = joined, args[1:]
+		}
+	}
+	var err error
+	if c, ok := commands[name]; ok {
+		err = c.run(args)
+	} else if _, ok := forwarded[name]; ok {
+		err = forward(name, args)
+	} else {
+		help()
+		err = fmt.Errorf("unknown command %q", name)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "✗", err)
+		os.Exit(1)
+	}
+}
+
+func help() {
+	fmt.Printf("BlueBird CLI %s\n\nUsage: bluebird <command> [args]   (\"make model X\" == \"make:model X\")\n\n", cliVersion())
+	w := tabwriter.NewWriter(os.Stdout, 0, 2, 3, ' ', 0)
+	var names []string
+	for n := range commands {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	fmt.Fprintln(w, "Project:")
+	for _, n := range names {
+		fmt.Fprintf(w, "  %s\t%s\n", n, commands[n].desc)
+	}
+	names = names[:0]
+	for n := range forwarded {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	fmt.Fprintln(w, "\nApp (go run . <command>):")
+	for _, n := range names {
+		fmt.Fprintf(w, "  %s\t%s\n", n, forwarded[n])
+	}
+	w.Flush()
+}
+
+func forward(name string, args []string) error {
+	if _, err := os.Stat("go.mod"); err != nil {
+		return fmt.Errorf("%s must run inside a project (go.mod not found)", name)
+	}
+	return run("go", append([]string{"run", ".", name}, args...)...)
+}
+
+func run(name string, args ...string) error {
+	cmd := exec.Command(name, args...)
+	cmd.Stdout, cmd.Stderr, cmd.Stdin = os.Stdout, os.Stderr, os.Stdin
+	return cmd.Run()
+}
+
+func cliVersion() string {
+	if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
+		return info.Main.Version
+	}
+	return "dev"
+}

@@ -1,2 +1,1459 @@
-# BlueBird-Go
-BlueBird-Go
+# 🐦 BlueBird
+
+> Framework web liviano para **Go 1.25+** sobre `net/http`: HTML renderizado en el servidor con
+> navegación SPA (View Transitions), ORM con genéricos, migraciones, validación, auth con sesiones
+> cifradas y JWT, WebSocket, SSE, uploads, rate limit, caché, SEO, **apps de escritorio** y
+> **deploy a VPS** con un CLI fuerte. Todo en **un solo binario**.
+
+```bash
+go install github.com/seip25/bluebird-go/cmd/bluebird@latest
+bluebird new miapp && cd miapp && bluebird dev
+```
+
+Una landing + login + panel hecha con BlueBird pesa **~15–22 MB** (un binario con plantillas, JS,
+CSS y migraciones embebidas) y usa **~20–60 MB de RAM**, frente a los 200 MB–1 GB de RAM y
+600 MB–1,2 GB en disco de una app Next.js equivalente. En el VPS solo quedan el binario, `.env` y
+`database/app.db`.
+
+| Módulo | Para qué sirve | Import |
+| --- | --- | --- |
+| [App / Router / Ctx](#-rutas-handlers-y-ctx) | Rutas `GET /users/{id}`, grupos, middlewares, handlers que devuelven `error` | `bluebird` |
+| [Render](#-vistas-html-render) | `html/template` con layouts automáticos, SEO, partials SPA, componentes UI | `bluebird/render` |
+| [bluebird.js](#-bluebirdjs-el-cliente) | Navegación sin recargas, forms/acciones declarativos, toast, modal, DataTable… | `/_bb/bluebird.js` |
+| [Validación](#-validación-y-bind) | `validate:"required,email"` + i18n + anti mass-assignment | `bluebird/validate` |
+| [Base de datos](#-base-de-datos) | SQLite (WAL, pools lectura/escritura) por defecto; Postgres y MySQL | `bluebird/db` |
+| [Modelos](#-modelos-orm) | ORM con genéricos: `model.Query[User](c).Where(…).All()` | `bluebird/model` |
+| [Migraciones y seeds](#-migraciones-y-seeds) | Diff automático modelos ↔ base, `up`/`down`, lotes, seeds SQL y Go | `bluebird/migrate` |
+| [Auth](#-autenticación) | Sesiones AES-256-GCM, JWT HS256, revocación, `Required`/`Guest`/`Role`/`Can` | `bluebird/auth` |
+| [Hash](#-hash-de-contraseñas) | argon2id; verifica bcrypt y scrypt (migrar usuarios de Laravel/Node) | `bluebird/hash` |
+| [CSRF](#-csrf) | `CrossOriginProtection` de Go 1.25 + token | `bluebird/csrf` |
+| [Rate limit](#-rate-limit) | Ventana deslizante por IP real (detrás de nginx) o por usuario | `bluebird/ratelimit` |
+| [Caché](#-caché-en-memoria) | Caché genérica con TTL, shards y `Remember` (singleflight) | `bluebird/cache` |
+| [Uploads](#-subida-de-archivos) | MIME real, nombre UUID, `os.Root` contra path traversal | `bluebird/upload` |
+| [WebSocket](#-websocket) | Hub con salas y auth + cliente con reconexión, cola y re-join | `bluebird/ws` |
+| [SSE](#-server-sent-events) | Streams y broker por tópicos | `bluebird/sse` |
+| [TableQuery](#-tablequery) | Búsqueda, filtros, orden y paginación desde la URL sin SQL injection | `bluebird/table` |
+| [SEO](#-seo) | Meta, Open Graph, JSON-LD, `sitemap.xml`, `robots.txt` | `bluebird/seo` |
+| [i18n](#-traducciones-i18n) | JSON por idioma, detección por `?lang=`/cookie/`Accept-Language` | `bluebird/i18n` |
+| [Escritorio](#-aplicación-de-escritorio) | El binario abre una ventana (Edge/Chrome en modo app) | `bluebird/desktop` |
+| [CLI](#-cli) | `new`, `make:*`, `dev`, `css`, `build`, `deploy` + comandos del binario | `cmd/bluebird` |
+| [Deploy](#-despliegue-en-vps) | systemd + nginx/Caddy + Certbot, releases y rollback | `bluebird deploy:init` |
+
+---
+
+## Índice
+
+1. [Instalación y primer proyecto](#-instalación-y-primer-proyecto)
+2. [Estructura de un proyecto](#-estructura-de-un-proyecto)
+3. [Arquitectura](#-arquitectura)
+4. [Variables de entorno](#-variables-de-entorno)
+5. [Rutas, handlers y Ctx](#-rutas-handlers-y-ctx)
+6. [Respuestas y errores](#-respuestas-y-errores)
+7. [Vistas HTML (render)](#-vistas-html-render)
+8. [bluebird.js: el cliente](#-bluebirdjs-el-cliente)
+9. [Validación y Bind](#-validación-y-bind)
+10. [Base de datos](#-base-de-datos)
+11. [Modelos (ORM)](#-modelos-orm)
+12. [Migraciones y seeds](#-migraciones-y-seeds)
+13. [Autenticación](#-autenticación)
+14. [Hash de contraseñas](#-hash-de-contraseñas)
+15. [CSRF](#-csrf)
+16. [Rate limit](#-rate-limit)
+17. [Caché en memoria](#-caché-en-memoria)
+18. [Subida de archivos](#-subida-de-archivos)
+19. [WebSocket](#-websocket)
+20. [Server-Sent Events](#-server-sent-events)
+21. [TableQuery](#-tablequery)
+22. [SEO](#-seo)
+23. [Traducciones (i18n)](#-traducciones-i18n)
+24. [Middlewares](#-middlewares)
+25. [Tareas periódicas y hooks](#-tareas-periódicas-y-hooks)
+26. [CLI](#-cli)
+27. [Aplicación de escritorio](#-aplicación-de-escritorio)
+28. [Build y despliegue en VPS](#-despliegue-en-vps)
+29. [Tests](#-tests)
+30. [Seguridad por defecto](#-seguridad-por-defecto)
+31. [Equivalencias con @seip/nextjs y Lila](#-equivalencias-con-seipnextjs-y-lila)
+32. [Roadmap](#-roadmap)
+
+---
+
+## 🚀 Instalación y primer proyecto
+
+Requisitos: **Go 1.25 o superior**. Nada más: SQLite es Go puro (`modernc.org/sqlite`, sin CGO) y
+Tailwind se compila con el binario standalone (sin Node.js).
+
+```bash
+go install github.com/seip25/bluebird-go/cmd/bluebird@latest
+
+bluebird new miapp            # crea el proyecto, descarga dependencias, migra la base
+cd miapp
+bluebird dev                  # http://localhost:8000 — recompila al cambiar .go, recarga el navegador
+bluebird seed                 # crea admin@example.com / Admin12345 (solo fuera de producción)
+```
+
+El proyecto generado ya trae **landing, login, registro, logout, panel privado, API de usuarios
+con DataTable, modo oscuro, i18n (es/en) y SEO**.
+
+Opciones de `new`:
+
+| Flag | Descripción |
+| --- | --- |
+| `--module github.com/yo/miapp` | Ruta del módulo Go (por defecto el nombre) |
+| `--title "Mi App"` | Nombre visible (`APP_TITLE`) |
+| `--local ../bluebird-go` | Usa una copia local del framework (`replace` en `go.mod`) |
+| `--no-install` | Solo copia archivos (sin `go mod tidy` ni base de datos) |
+
+Usar el framework sin el CLI:
+
+```go
+package main
+
+import (
+	bluebird "github.com/seip25/bluebird-go"
+	"github.com/seip25/bluebird-go/render"
+)
+
+func main() {
+	app := bluebird.New()
+	app.Get("/", func(c *bluebird.Ctx) error {
+		return c.Render("home", bluebird.M{"name": "Ana"}, render.Title("Inicio"))
+	})
+	app.Get("/api/ping", func(c *bluebird.Ctx) error { return c.JSON(bluebird.M{"pong": true}) })
+	app.Run() // ./app serve | migrate | seed | desktop | routes | help
+}
+```
+
+---
+
+## 📁 Estructura de un proyecto
+
+```
+miapp/
+├── main.go                     # //go:embed resources public database/... → binario autocontenido
+├── app/
+│   ├── app.go                  # bluebird.New(...) + rutas + SEO + seeds
+│   ├── routes.go               # todas las rutas (marcador para make:crud)
+│   ├── seeds.go                # seeds en Go
+│   ├── handlers/               # home.go, auth.go, dashboard.go …
+│   ├── models/                 # user.go … (se registran solos con init())
+│   └── middleware/
+├── resources/
+│   ├── views/
+│   │   ├── layouts/base.html   # layout (sobrescribe el del framework)
+│   │   ├── pages/              # una página = solo su HTML
+│   │   ├── components/         # parciales: {{ template "components/nav" . }}
+│   │   └── errors/404.html     # opcional: páginas de error propias
+│   ├── lang/es.json en.json
+│   └── css/app.css             # entrada de Tailwind para `bluebird css build`
+├── public/                     # se sirve en la raíz: /css/app.css, /favicon.svg, /js/app.js
+├── database/
+│   ├── migrations/             # <timestamp>_<nombre>.sql (embebidas)
+│   ├── seeds/                  # *.sql (embebidos)
+│   └── app.db                  # SQLite (no se versiona)
+├── storage/                    # uploads, backups, certificados (no se versiona)
+├── .env / .env.example
+└── deploy/                     # generado por bluebird deploy:init
+```
+
+**Embebido vs. disco:** con `APP_DEBUG=true` y la carpeta `resources/` presente se leen los
+archivos del disco (recarga en caliente). En producción se usa el `embed.FS`, así que el binario
+funciona copiado a cualquier carpeta. `bluebird.WithDiskFS()` fuerza leer del disco siempre.
+
+---
+
+## 🏛 Arquitectura
+
+### Decisiones
+
+- **`net/http` de la librería estándar, no Gin.** Desde Go 1.22 el `ServeMux` tiene métodos y
+  parámetros (`GET /users/{id}`), y Go 1.25 trae `http.CrossOriginProtection`. Los middlewares son
+  `func(http.Handler) http.Handler`, compatibles con todo el ecosistema. La capa propia agrega lo
+  que Gin aportaba (grupos, contexto con helpers, bind) y lo que Gin no tiene: **validación,
+  modelos y migraciones que comparten la misma definición**.
+- **Handlers que devuelven `error`**: `func(c *bluebird.Ctx) error`. El error va a un único
+  manejador que responde JSON (APIs, `fetch`) o una página de error (navegador).
+- **`Ctx` implementa `context.Context`**: se pasa directo a `db` y `model`
+  (`model.All[User](c)`), y las transacciones viajan en el contexto.
+- **Dependencias mínimas** (todo lo demás es stdlib):
+
+| Dependencia | Uso |
+| --- | --- |
+| `modernc.org/sqlite` | SQLite en Go puro: compilación cruzada a Windows/macOS/Linux sin CGO |
+| `golang.org/x/crypto` | argon2id, bcrypt, scrypt, `acme/autocert` (HTTPS automático) |
+| `github.com/coder/websocket` | WebSocket chico y con `context` |
+| Drivers opcionales | `pgx` / `go-sql-driver/mysql`: solo entran al binario si los importás |
+
+### Paquetes
+
+```
+bluebird (raíz)   App, Router, Ctx, Bind, errores, serve (graceful, autocert), CLI del binario
+├── config        .env (+ .env.local, .env.$APP_ENV) y accesos tipados
+├── render        motor html/template: layouts, SEO, partials, helpers, dev reload
+├── assets        embebe bluebird.js, tailwind.js y las vistas por defecto (/_bb/)
+├── validate      reglas por struct tags, mensajes es/en/pt/fr
+├── db            conexión, pools, transacciones en el contexto, paginación, dialectos
+├── model         ORM con genéricos, relaciones, hooks, soft delete
+├── migrate       diff modelos↔base, runner por lotes, seeds
+├── auth · hash · csrf · ratelimit · cache · upload · ws · sse · table · seo · i18n
+├── middleware    RequestID, Logger, Secure, CORS, Gzip, BodyLimit, Timeout, BasicAuth…
+├── desktop       modo app de escritorio
+├── netutil       IP real (TRUSTED_PROXIES), WantsJSON
+└── cmd/bluebird  CLI de desarrollo (new, make:*, dev, css, build, deploy)
+```
+
+### Flujo de una request
+
+```
+Request
+ → RequestID → Logger → Secure headers → Gzip → BodyLimit → CSRF → auth (sesión lazy) → i18n
+ → ServeMux: ruta exacta | /_bb/* (assets framework) | /uploads/* | /healthz | fallback
+     fallback: archivo de public/ → redirect de barra final → 404
+ → middlewares del grupo / ruta → handler(c) error
+ → error? → JSON {success:false,…} o página errors/<código>.html
+```
+
+---
+
+## 🔧 Variables de entorno
+
+Se cargan `.env`, `.env.local`, `.env.$APP_ENV` y `.env.$APP_ENV.local` (en ese orden de
+prioridad creciente). **Las variables reales del sistema siempre ganan.** Soporta comillas,
+`export`, comentarios, multilínea y `${OTRA:-default}`.
+
+| Variable | Default | Descripción |
+| --- | --- | --- |
+| `APP_NAME` | `bluebird` | Nombre técnico (binario, carpeta de datos en escritorio) |
+| `APP_TITLE` | `APP_NAME` | Nombre visible (títulos, `og:site_name`) |
+| `APP_ENV` | `production` | `development`, `testing`, `production`… |
+| `APP_DEBUG` | `false` | Recarga en caliente, errores detallados, plantillas desde disco |
+| `APP_URL` | — | URL pública (canonical, sitemap, cookies `Secure` si es https) |
+| `APP_KEY` | — | **Obligatoria en producción** (32+ caracteres). `key:generate --write` |
+| `APP_DESCRIPTION` `APP_KEYWORDS` `APP_AUTHOR` `OG_IMAGE` `APP_ICON` | — | Valores SEO por defecto |
+| `TITLE_TEMPLATE` | `{title} - {project}` | Formato del `<title>` |
+| `APP_TIMEZONE` | — | Zona para el helper `date` (ej. `America/Montevideo`) |
+| `APP_DATA_DIR` | `.` | Carpeta escribible (base, uploads, logs). Escritorio la define sola |
+| `LANG_DEFAULT` | `es` | Idioma por defecto |
+| `HOST` / `PORT` | `127.0.0.1` / `8000` | Dónde escucha `serve` |
+| `TRUSTED_PROXIES` | `0` | Proxies delante (nginx = 1, Cloudflare + nginx = 2) para la IP real |
+| `READ_TIMEOUT` `WRITE_TIMEOUT` `SHUTDOWN_TIMEOUT` | `2m` `2m` `15s` | Timeouts del servidor |
+| `MAX_BODY_SIZE` | `33554432` | Límite del body en bytes (32 MB) |
+| `GZIP` | `true` | Compresión de HTML/CSS/JS/JSON |
+| `CSP` | — | Content-Security-Policy opcional |
+| `CORS_ORIGINS` | — | Orígenes para `middleware.CORS` |
+| `LOG_LEVEL` `LOG_FORMAT` `LOG_FILE` | `info` `text` — | `debug/info/warn/error`, `json`, archivo de log |
+| `DB_TYPE` | `sqlite` | `sqlite` · `postgres` (`pg`, `postgresql`) · `mysql` (`mariadb`) |
+| `DB_FILE` | `database/app.db` | Archivo SQLite (relativo a `APP_DATA_DIR`) |
+| `DATABASE_URL` | — | `postgres://…`, `mysql://…`, `sqlite://ruta?busy_timeout=5000&journal_mode=WAL&synchronous=NORMAL` |
+| `DB_HOST` `DB_PORT` `DB_USER` `DB_PASSWORD` `DB_NAME` `DB_SSLMODE` | — | Alternativa a `DATABASE_URL` |
+| `DB_MAX_OPEN` `DB_MAX_IDLE` | auto | Tamaño de los pools |
+| `AUTO_MIGRATE` | `false` | Ejecuta migraciones pendientes al arrancar (siempre en escritorio) |
+| `SESSION_COOKIE` `SESSION_TTL` | `bb_session` `7d` | Cookie de sesión y duración (`15m`, `12h`, `7d`, `2w`) |
+| `JWT_SECRET` `JWT_TTL` | deriva de `APP_KEY` `1h` | Secreto propio para JWT (compartible con otros servicios) |
+| `LOGIN_URL` `HOME_URL` | `/login` `/dashboard` | Redirecciones de `auth.Required` / `auth.Guest` |
+| `AUTH_REVOCATION` | `db` | `memory` para no persistir sesiones revocadas |
+| `COOKIE_SECURE` | auto | Fuerza el flag `Secure` |
+| `CSRF_EXEMPT` `CSRF_TRUSTED_ORIGINS` | — | Rutas sin CSRF (webhooks) y orígenes confiables |
+| `UPLOAD_DIR` `UPLOAD_URL` `UPLOAD_MAX_SIZE` | `storage/uploads` `/uploads` `10 MB` | Subidas |
+| `TAILWIND_MODE` `TAILWIND_CSS` | `auto` `css/app.css` | `auto` · `build` · `play` (ver [Tailwind](#tailwind)) |
+| `WS_ALLOWED_ORIGINS` | — | Orígenes extra para WebSocket |
+| `TLS_AUTOCERT` `TLS_DOMAINS` `TLS_EMAIL` `TLS_CACHE_DIR` | — | HTTPS automático sin nginx |
+| `TLS_CERT` `TLS_KEY` | — | HTTPS con certificados propios |
+| `ROBOTS_BLOCK_NON_PROD` | `true` | Fuera de producción `robots.txt` bloquea todo |
+| `DESKTOP_BROWSER` `DESKTOP_WIDTH` `DESKTOP_HEIGHT` `DESKTOP_IDLE_EXIT` `DESKTOP_DATA_DIR` | — | Modo escritorio |
+
+```go
+import "github.com/seip25/bluebird-go/config"
+
+config.Get("API_URL", "http://localhost")   // string con default
+config.Int("WORKERS", 4); config.Bool("FEATURE_X", false)
+config.Duration("CACHE_TTL", time.Minute)   // "5m", "2d", "1w", "3600"
+config.List("ALLOWED_IPS")                  // "a,b,c" → []string
+config.Must("STRIPE_KEY")                   // panic con mensaje claro si falta
+config.IsDebug(); config.IsProduction(); config.AppURL(); config.Path("storage", "x.txt")
+```
+
+---
+
+## 🧭 Rutas, handlers y Ctx
+
+```go
+app := bluebird.New(bluebird.WithFS(files))
+
+app.Get("/", handlers.Home).Name("home")
+app.Get("/posts/{slug}", handlers.ShowPost)             // c.Param("slug")
+app.Get("/files/{path...}", handlers.Files)              // comodín final
+app.Post("/contact", handlers.Contact, ratelimit.PerIP(3, time.Minute))
+app.Page("/about", "about", render.Title("Nosotros"))    // ruta que solo renderiza
+
+admin := app.Group("/admin", auth.Role("admin"))         // prefijo + middlewares
+admin.Get("", handlers.AdminHome)                         // /admin
+admin.Get("/users/{id}", handlers.AdminUser).Name("admin.user")
+
+app.Use(middleware.CORS(middleware.CORSOptions{}))       // global (antes del primer request)
+app.Mount("/legacy", otroHandler)                        // cualquier http.Handler
+app.Static("/docs", os.DirFS("docs"))
+app.WS("/ws", hub)
+
+app.URL("admin.user", "id", 5)                           // "/admin/users/5"
+```
+
+- `Get` también responde `HEAD`. `Any` acepta cualquier método.
+- `/` solo coincide con la home (se registra como `/{$}`); el resto cae al fallback.
+- `/ruta/` redirige 301 a `/ruta` si existe.
+- `bluebird routes` lista todo.
+
+### API de `Ctx`
+
+| Método | Descripción |
+| --- | --- |
+| `c.Param("id")` · `c.ParamInt("id")` | Parámetro de ruta (`ParamInt` → 400 si no es número) |
+| `c.Query("q", "default")` · `c.QueryInt("page", 1)` · `c.QueryValues()` | Query string |
+| `c.FormValue("x")` · `c.Header("X")` · `c.Cookie("x")` | Lectura |
+| `c.SetHeader(k, v)` · `c.SetCookie(&http.Cookie{…})` | Escritura (cookies `HttpOnly`/`Lax` por defecto) |
+| `c.IP()` | IP real según `TRUSTED_PROXIES` |
+| `c.Bind(&v)` · `bluebird.Bind[T](c)` · `c.Decode(&v)` | JSON / form / multipart / query + validación |
+| `c.Render("page", data, opts…)` | HTML con layout |
+| `c.FormError("page", err, data)` | 422: JSON para fetch, o re-render del form con errores |
+| `c.JSON(v)` · `c.OK(msg, data)` · `c.Fail(msg, code)` · `c.Invalid(err)` | JSON |
+| `c.HTML(s)` · `c.Text(s)` · `c.Blob(ct, b)` · `c.NoContent()` | Otras respuestas |
+| `c.File(path)` · `c.Attachment(path, name)` | Archivos (Range, caché) |
+| `c.Redirect(url)` · `c.Back("/")` | 302/303; para acciones de bluebird.js responde `{"redirect": url}` |
+| `c.Status(201).JSON(v)` | Status para la siguiente respuesta |
+| `c.User()` · `c.Login(identity)` · `c.Logout()` | Auth |
+| `c.Lang()` · `c.T("clave", "name", x)` | i18n |
+| `c.Upload("field", opts)` · `c.Uploads(…)` · `c.Files(…)` | Subidas |
+| `c.SSE()` | Stream de Server-Sent Events |
+| `c.Set/Get` · `c.IsPartial()` · `c.IsAction()` · `c.WantsJSON()` | Utilidades |
+| `c.W` · `c.R` · `c.Context()` · `c.WithContext(ctx)` | Acceso a `net/http` |
+
+Middlewares estándar en cualquier nivel:
+
+```go
+func Audit(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		slog.Info("audit", "user", auth.Current(r), "path", r.URL.Path)
+		next.ServeHTTP(w, r)
+	})
+}
+```
+
+---
+
+## ⚠️ Respuestas y errores
+
+Devolvé un error desde el handler y BlueBird responde según el cliente:
+
+```go
+return bluebird.NotFound()                        // 404
+return bluebird.Forbidden("Solo administradores")  // 403
+return bluebird.BadRequest("Falta el id")          // 400
+return bluebird.NewError(402, "Pago requerido")
+return bluebird.Wrap(500, err, "No se pudo guardar") // se loguea err, se muestra el mensaje
+return err // validate.Errors → 422 · model.ErrNotFound → 404 · upload.ErrTooLarge → 413 · otro → 500
+```
+
+| Cliente | Respuesta |
+| --- | --- |
+| `fetch`/bluebird.js, `/api/*`, `Accept: application/json` | `{"success": false, "message": "…", "errors": [{"field","rule","message"}]}` |
+| Navegador | `resources/views/errors/<código>.html` → `errors/error.html` (incluido) |
+
+Los `panic` se recuperan y responden 500 (con el detalle solo si `APP_DEBUG=true`). Para manejar
+todo a tu manera: `app.ErrorHandler = func(c *bluebird.Ctx, err error) { … }`.
+
+---
+
+## 🖼 Vistas HTML (render)
+
+### Páginas y layouts automáticos
+
+Una página **solo contiene su HTML**. `c.Render` la envuelve en `layouts/base.html` y completa el
+`<head>`:
+
+```html
+<!-- resources/views/pages/dashboard.html -->
+{{/* layout: admin */}}                     ← opcional: otro layout (o "none")
+<h1>{{ .T "dashboard.title" }}</h1>
+{{ range .users }}<p>{{ .Name }} — {{ $.T "role" }}</p>{{ end }}
+
+{{ define "head" }}<link rel="preload" href="/img/hero.webp" as="image" data-bb-head>{{ end }}
+{{ define "scripts" }}<script src="{{ asset "js/chart.js" }}"></script>{{ end }}
+```
+
+```go
+return c.Render("dashboard", bluebird.M{"users": users},
+	render.Title("dashboard.title"),            // una clave i18n se traduce sola
+	render.Description("Tu panel"),
+	render.Canonical(""),                        // "" = APP_URL + ruta actual
+	render.Image("img/og.png"),                  // og:image / twitter:image
+	render.JSONLD(bluebird.M{"@context": "https://schema.org", "@type": "WebPage"}),
+	render.Style("css/dashboard.css"), render.Script("js/chart.js"),
+	render.NoIndex(),                            // <meta name="robots" content="noindex, nofollow">
+	render.Layout("admin"), render.Status(201), render.BodyClass("bg-white"),
+)
+```
+
+Opciones: `Title`, `Description`, `Keywords`, `Author`, `Image`, `Canonical`, `Robots`, `NoIndex`,
+`OGType`, `JSONLD` (repetible, escapado seguro), `AddMeta(name, content)`, `Style`, `Script`,
+`Head` (HTML confiable), `BodyClass`, `Layout`, `NoLayout`, `Status`, `ThemeColor`, `Icon`.
+
+- Resolución: `pages/<nombre>.html` → `<nombre>.html`; extensiones `.html`, `.gohtml`, `.tmpl`.
+- Un archivo que empieza con `<!DOCTYPE` o `<html>` se renderiza tal cual (sin layout).
+- **Prioridad:** proyecto primero, framework después. Copiá y editá `layouts/base.html`,
+  `errors/404.html` o cualquier componente para sobrescribirlo.
+- Todo lo que no está en `pages/` ni `errors/` (layouts, components, partials) se carga como
+  plantilla compartida: `{{ template "components/nav" . }}`.
+
+El layout mínimo (el del framework) es:
+
+```html
+<!DOCTYPE html>
+<html lang="{{ .Page.Lang }}">
+<head>
+  {{ template "bluebird/meta" . }}   <!-- title, description, OG, Twitter, canonical, JSON-LD, csrf-token -->
+  {{ tailwind }}
+  {{ block "head" . }}{{ end }}
+</head>
+<body data-layout="{{ .Layout }}">
+  <main data-bb-outlet>{{ template "content" . }}{{ block "scripts" . }}{{ end }}</main>
+  {{ bluebird }}
+</body>
+</html>
+```
+
+### Datos y métodos disponibles en las vistas
+
+| En la plantilla | Qué es |
+| --- | --- |
+| `.users`, `.title`… | Lo que pasaste en `bluebird.M{}` |
+| `.Page` | SEO: `.Page.Title`, `.Page.FullTitle`, `.Page.Description`, `.Page.URL`, `.Page.Lang`… |
+| `.User` · `.Auth` | Identidad de la sesión (`nil` si es invitado) y si hay sesión |
+| `.T "clave" "name" .x` | Traducción con reemplazos `{name}` |
+| `.CSRF` · `.CSRFToken` | `<input type="hidden" name="_csrf">` y el token |
+| `.Can "users.edit"` · `.HasRole "admin"` | Permisos y roles |
+| `.Active "/dashboard*"` · `.ActiveClass "/" "font-bold"` | Link activo |
+| `.Err "email"` · `.Old "email"` | Error de validación y valor anterior (formularios) |
+| `.Query "q"` · `.URLWith "page" "2"` | Query actual y URL con cambios |
+| `.Pagination .result` | Paginador HTML (mantiene la query string) |
+| `.Lang` · `.Path` · `.Layout` · `.Debug` · `.Desktop` · `.AppName` · `.AppURL` · `.Request` | Contexto |
+
+> Dentro de `{{ range }}` el punto cambia: usá `$` → `{{ $.T "clave" }}`.
+
+### Funciones
+
+`asset "css/app.css"` (URL con `?v=hash`, caché inmutable) · `style` · `script` · `bluebird` ·
+`tailwind` · `json` (seguro dentro de `<script>`) · `jsonAttr` · `safe` · `safeURL` · `safeAttr` ·
+`safeJS` · `dict "k" v …` · `list a b` · `add` `sub` `mul` `div` `mod` · `seq 5` · `upper` `lower`
+`title` `trim` `replace` `split` `join` `truncate 80 .Text` `nl2br` `initials` · `contains`
+`hasPrefix` `hasSuffix` · `default "—" .x` · `date "02/01/2006 15:04" .CreatedAt` (en
+`APP_TIMEZONE`) · `now` · `config "APP_URL"` (nunca expone claves/secretos) · `appName` ·
+`datatable` · `carousel`.
+
+Funciones propias: `app.Views.AddFuncs(template.FuncMap{"precio": formatPrecio})`.
+
+### Componentes UI (Tailwind)
+
+Incluidos en el framework y usables sin copiar nada (`bluebird make:ui` los copia a
+`resources/views/components/ui/` para editarlos):
+
+```html
+{{ template "ui/button" (dict "text" "Guardar" "type" "submit" "variant" "primary" "size" "md") }}
+{{ template "ui/button" (dict "text" "Nuevo" "href" "/posts/new" "variant" "outline") }}
+{{ template "ui/input" (dict "name" "email" "type" "email" "label" "Email" "value" (.Old "email") "error" (.Err "email") "required" true) }}
+{{ template "ui/textarea" (dict "name" "bio" "label" "Bio" "rows" 5 "maxlength" 500) }}
+{{ template "ui/select" (dict "name" "role" "label" "Rol" "options" (list "user" "admin") "value" .role) }}
+{{ template "ui/checkbox" (dict "name" "terms" "label" "Acepto los términos") }}
+{{ template "ui/switch" (dict "name" "notify" "label" "Notificaciones" "checked" true) }}
+{{ template "ui/card" (dict "title" "Pedidos" "description" "Últimos 30 días" "body" (safe "<p>…</p>")) }}
+{{ template "ui/stat" (dict "label" "Ventas" "value" "$12.400" "delta" "+8%" "trend" "up") }}
+{{ template "ui/alert" (dict "tone" "danger" "title" "Error" "text" .message "dismissible" true) }}
+{{ template "ui/badge" (dict "text" "Pagado" "tone" "success" "dot" true) }}
+{{ template "ui/modal" (dict "id" "edit" "title" "Editar" "body" (safe "…")) }}   <button data-modal-target="#edit">
+{{ template "ui/drawer" (dict "id" "menu" "side" "left" "title" "Menú" "body" (safe "…")) }}  <button data-drawer="#menu">
+{{ template "ui/dropdown" (dict "id" "acc" "label" "Cuenta" "items" (list (dict "label" "Perfil" "href" "/me"))) }}
+{{ template "ui/tabs" (dict "tabs" (list (dict "id" "a" "label" "A" "body" (safe "…") "active" true))) }}
+{{ template "ui/empty" (dict "title" "Sin pedidos" "text" "Aparecerán aquí") }}
+{{ template "ui/spinner" (dict "size" "lg") }} · {{ template "ui/theme-toggle" }} · {{ template "ui/avatar" (dict "name" "Ana Paz") }}
+```
+
+Variantes de botón: `primary`, `secondary`, `outline`, `ghost`, `danger`, `success`; tamaños
+`sm`, `md`, `lg`. Tonos: `info`, `success`, `warning`, `danger` (`primary`/`neutral` en badge).
+
+### DataTable y Carousel desde Go
+
+```html
+{{ datatable .users "id:ID,name:Nombre,email:Email,active:Activo:bool,created_at:Alta:datetime" }}
+{{ datatable nil "id,title" (dict "url" "/api/posts" "dataKey" "data" "rowsPerPage" 25
+     "editUrl" "/posts/{id}/edit" "deleteUrl" "/api/posts/{id}") }}
+{{ carousel .slides (dict "autoplay" 5000 "itemClass" "basis-full md:basis-1/3" "height" "h-72") }}
+```
+
+- Las filas pasan por `json.Marshal`, así que `json:"-"` y las claves sensibles (`password`,
+  `token`, `hash`, `secret`) **nunca llegan al navegador**.
+- Formatos de columna: `date`, `datetime`, `bool`, `money` (o una función global de JS). Las fechas
+  ISO y los booleanos se formatean solos.
+- `edit`/`delete` pueden ser nombres de funciones JS globales `(event, row) => {}`.
+- Con `deleteUrl` pide confirmación, hace `DELETE` con CSRF y quita la fila.
+- Escritorio: `<table>` con orden por columna; móvil: tarjetas. Búsqueda con debounce.
+
+### Navegación SPA con partials
+
+`bluebird.js` intercepta los links internos y pide la página con `X-BB-Partial: 1` y
+`X-BB-Layout: <layout actual>`. Si el layout coincide, **el servidor renderiza solo la página**
+(sin navbar ni footer: menos bytes y CPU) y el cliente reemplaza el contenido de
+`[data-bb-outlet]` dentro de una **View Transition**. Si cambia el layout, llega la página
+completa. Después de enviar formularios o acciones se pide la página completa para que el navbar
+refleje login/logout.
+
+Personalizá la animación en CSS:
+
+```css
+::view-transition-old(root), ::view-transition-new(root) { animation-duration: .2s; }
+html[data-bb-loading] { cursor: progress; }   /* mientras carga */
+```
+
+### Tailwind
+
+`{{ tailwind }}` decide qué cargar según `TAILWIND_MODE`:
+
+| Modo | Comportamiento |
+| --- | --- |
+| `auto` (default) | En debug el runtime del navegador (`/_bb/tailwind.js`, clases al instante). En producción `public/css/app.css` si existe |
+| `build` | Siempre el CSS compilado |
+| `play` | Siempre el runtime del navegador |
+
+`bluebird css build` (o `css watch`) descarga **una vez** el binario standalone de Tailwind v4
+(sin Node.js), escanea tus vistas, `public/js` y las clases que usa el framework, y genera
+`public/css/app.css` minificado. `bluebird build` lo hace automáticamente.
+
+### Recarga en desarrollo
+
+Con `APP_DEBUG=true` se inyecta un script SSE (`/_bb/dev-reload`): cambiar algo en
+`resources/` o `public/` recarga el navegador, y cuando `bluebird dev` reinicia el binario por un
+cambio en `.go` también.
+
+---
+
+## ⚡ bluebird.js: el cliente
+
+Se sirve embebido en `/_bb/bluebird.js` (el layout lo incluye con `{{ bluebird }}`). Expone
+`window.Bluebird` (alias `bluebird`), `bb()`, `Http()`, `BBDataTable`, `BBSocket`, `BBSSE`.
+
+### Navegación
+
+| Atributo / API | Efecto |
+| --- | --- |
+| Links internos | Navegación SPA + View Transition + prefetch al pasar el mouse |
+| `data-no-router` · `rel="external"` · `target` · `download` | Navegación normal |
+| `data-no-prefetch` | Sin prefetch |
+| `data-partial-target="#panel"` (+ `data-push-url="true"` `data-transition="true"`) | Carga la página dentro de un elemento |
+| `data-persist="true"` + `id` | El elemento conserva su estado entre páginas (reproductor, chat) |
+| `<form method="get" data-navigate>` | Filtros/búsquedas como navegación SPA |
+| `Bluebird.navigate(url, {replace, scroll, full})` · `Bluebird.reload()` | Programático |
+| `Bluebird.onPageLoad(({url, initial}) => …)` | Código que debe correr en cada página |
+| Eventos | `bb:page-load`, `bb:before-swap`, `bb:navigate`, `bb:partial-load` |
+| `Bluebird.on/emit/off` · `Bluebird.store(k, v)` / `subscribe(k, fn)` | Bus de eventos y store global |
+| `data-island="Nombre" data-props='{}'` + `window.__BB_MOUNT__` | Islas (React/Preact/Vue si las necesitás) |
+
+Back/forward restauran el scroll; `#ancla` funciona; en `prefers-reduced-motion` no hay animación.
+
+### Formularios y acciones (sin escribir JS)
+
+```html
+<form action="/register" method="post" data-bb-form data-toast="Cuenta creada" data-redirect="/dashboard">
+  {{ .CSRF }}
+  {{ template "ui/input" (dict "name" "email" "label" "Email" "required" true) }}
+  <input name="password_confirmation" type="password" data-match="password" data-match-message="No coinciden">
+  <div data-message hidden></div>
+  <button type="submit" data-loading-text="Guardando…">Crear</button>
+</form>
+
+<button data-action="/api/posts/3" data-method="DELETE" data-confirm="¿Eliminar?" data-danger
+        data-toast data-refresh="#posts-table">Eliminar</button>
+```
+
+Flujo: validación HTML5 → botones deshabilitados con spinner → `fetch` con CSRF → toast /
+snackbar / `[data-message]` → errores por campo (422) junto a cada input (o en
+`[data-error-for="campo"]`) → redirect / reset / refresh / callback. Si el servidor responde
+`{"redirect": "/x"}` (lo hace `c.Redirect` en acciones) también navega.
+
+| Atributo | Descripción |
+| --- | --- |
+| `data-bb-form` | Activa el envío AJAX (también lo activan `data-toast`, `data-snackbar`, `data-target`, `data-redirect`). `data-native` lo desactiva |
+| `data-method="PUT"` | Método (los forms HTML solo soportan GET/POST) |
+| `data-confirm="¿Seguro?"` (+ `data-danger`) | Diálogo de confirmación (también en links y botones) |
+| `data-toast[="Título"]` · `data-toast-error` · `data-snackbar` · `data-message="#sel"` | Feedback |
+| `data-redirect="/x"` · `data-redirect-delay="800"` · `data-reload` | Después del éxito |
+| `data-reset` / `data-reset="password,confirm"` | Limpia el form o algunos campos |
+| `data-target="#el"` + `data-swap="inner|outer|append|prepend|text"` | Inserta `{"html": "…"}` o el HTML devuelto |
+| `data-refresh="#tabla, #otro"` · `data-refresh="page"` | Recarga DataTables (`url`), elementos con `data-src` o la página |
+| `data-callback="miFuncion"` | `miFuncion(data, el, result)` |
+| `data-close-modal` | Cierra el `<dialog>` que contiene el form |
+| `data-timeout="30000"` · `data-novalidate` · `data-unchecked="0"` | Varios |
+| `data-action="/url"` + `data-method` + `data-body='{"x":1}'` + `data-include="#form"` | Acciones en cualquier elemento |
+
+Eventos: `bb:request`, `bb:success`, `bb:error` (con `detail` = resultado).
+
+### Utilidades declarativas
+
+| Atributo | Efecto |
+| --- | --- |
+| `data-toggle="theme"` | Modo oscuro/claro (guardado en `localStorage`, sin parpadeo) |
+| `data-modal-target="#dialog"` · `data-close-modal` | `<dialog>` nativo (clic en el fondo cierra) |
+| `data-drawer="#menu"` · `data-drawer-close` · `data-orientation="left|right|top|bottom"` | Drawer |
+| `data-dropdown="#menu"` | Menú desplegable (cierra con clic afuera / Esc) |
+| `data-tab-target="panel"` | Tabs (`.tabs > .tab-trigger + .tab-content`) |
+| `data-toggle-hidden="#el"` · `data-toggle-class="a b" data-toggle-target="#el"` | Mostrar/ocultar, clases |
+| `data-remove[="#el"]` | Quita un elemento (o el `[data-removable]` más cercano) |
+| `data-password-toggle="#pass"` | Ver/ocultar contraseña |
+| `data-copy="texto|#selector"` | Copiar al portapapeles |
+| `data-scroll="#id"` | Scroll suave |
+| `data-autosubmit[="400"]` | Envía el form al cambiar / al escribir |
+| `data-char-count="#contador"` | Contador `n / maxlength` |
+| `data-filter="#lista"` (+ `data-filter-item`, `data-filter-empty`) | Filtra una lista |
+| `<time data-local-time datetime="…" data-format="date|time|datetime|relative">` | Fechas en la zona del usuario |
+| `data-carousel` + `data-carousel-slide` (`-autoplay`, `-loop`, `-arrows`, `-indicators`) | Carrusel con scroll-snap, swipe y teclado |
+| `a[data-command="Nombre"]` o `Bluebird.commands = [{label, href}]` | Paleta de comandos con **Ctrl/⌘ + K** |
+
+### API JavaScript
+
+```js
+bb("toast", { title: "Guardado", description: "Listo", type: "success", position: "top-right", duration: 4000 });
+bb("snackbar", { message: "Archivado", type: "info", action: { label: "Deshacer", onClick: undo } });
+Bluebird.toast("Hola", "texto", "success"); Bluebird.snackbar("Copiado");
+if (await Bluebird.confirm({ title: "¿Eliminar?", description: "No se puede deshacer", danger: true })) { … }
+bb("modal", { id: "#edit" }); Bluebird.drawer("#menu", "open");
+
+const users = await Http("/api/users");                       // GET con CSRF, JSON in/out
+await Http("/api/users", "POST", { name: "Ana" });             // errores → throw (err.status, err.data)
+await Http("/upload", "POST", false, new FormData(form));
+
+new BBDataTable("#tabla", { data, columns: [{ key: "name", title: "Nombre" }], rowsPerPage: 20,
+  editUrl: "/users/{id}/edit", deleteUrl: "/api/users/{id}" });
+```
+
+### WebSocket y SSE en el navegador
+
+```js
+const socket = Bluebird.ws("/ws", { rooms: ["lobby"] });   // se cierra al salir de la página (persist: true para mantenerlo)
+socket.on("chat", (data) => render(data));
+socket.on("reconnecting", ({ attempt, delay }) => console.log("reconectando…", attempt));
+socket.send("chat", { text: "hola" });   // se encola si está offline y se envía al reconectar
+socket.join("room:42"); socket.leave("room:42");
+
+const feed = Bluebird.sse("/events");
+feed.on("notice", (d) => bb("toast", { title: d.message }));
+```
+
+```html
+<div data-sse="/events" data-sse-event="notice" data-sse-swap="prepend" data-sse-toast="Aviso"></div>
+```
+
+Reconexión con backoff exponencial + jitter (0,5 s → 15 s), heartbeat cada 25 s, reconexión
+inmediata al volver online o a la pestaña, re-join de salas.
+
+---
+
+## ✔️ Validación y Bind
+
+```go
+type RegisterInput struct {
+	Name     string `json:"name" validate:"trim,required,min=2,max=100" label:"Nombre"`
+	Email    string `json:"email" validate:"trim,lower,required,email"`
+	Age      int    `json:"age" validate:"min=18,max=120"`
+	Role     string `json:"role" validate:"in=user|admin"`
+	Password string `json:"password" validate:"required,password"`
+	Confirm  string `json:"password_confirmation" validate:"required,match=Password"`
+	Website  string `json:"website" validate:"url"`                       // vacío = se omite
+	Code     string `json:"code" validate:"required,pattern=^[A-Z]{3}$"`  // pattern siempre al final
+	Avatar   *multipart.FileHeader `form:"avatar"`
+}
+
+func Register(c *bluebird.Ctx) error {
+	in, err := bluebird.Bind[RegisterInput](c) // JSON, x-www-form-urlencoded, multipart o query (GET)
+	if err != nil {
+		return c.FormError("register", err, bluebird.M{"Old": in}) // 422 JSON o re-render con .Err/.Old
+	}
+	…
+}
+```
+
+**Bind:** solo llena los campos del struct (anti mass-assignment). Los campos con `bind:"-"`
+(id, timestamps de `model.Base`, `role`…) **se ponen en cero siempre**, aunque vengan en el body.
+Convierte strings de formularios a `bool`, números y fechas (también cuando llegan como JSON
+desde bluebird.js). Nombre del campo: tag `json`, luego `form`, luego snake_case.
+
+| Regla | Descripción |
+| --- | --- |
+| `required` | No vacío (strings sin espacios, slices con elementos, bool `true`) |
+| `min=` `max=` `len=` | Largo (strings, en runas), cantidad (slices) o valor (números) |
+| `gt=` `gte=` `lt=` `lte=` | Comparaciones numéricas |
+| `email` `url` `uuid` `ip` `phone` `slug` | Formatos |
+| `number` `numeric` `integer` `boolean` `date` `datetime` | Tipos en strings |
+| `alpha` `alphanumeric` `alpha_dash` `alpha_space` | Caracteres (Unicode) |
+| `in=a|b|c` `not_in=…` `equals=x` | Valores |
+| `match=Campo` | Igual a otro campo (por nombre Go o JSON) |
+| `password` / `password=10` | Mayúscula, minúscula, número y largo mínimo (8 por defecto) |
+| `pattern=regex` / `regex=` | Expresión regular (al final del tag) |
+| `trim` `lower` `upper` `xss` | Modificadores que cambian el valor antes de validar |
+
+- Las reglas (salvo `required`) se omiten si el valor está vacío.
+- Structs anidados se validan solos (`address.city`).
+- Mensajes en **es, en, pt, fr** según `c.Lang()`. `label:"Nombre"` cambia el nombre en el
+  mensaje y `message:"…"` lo reemplaza entero.
+
+```go
+validate.Struct(&v, "es")                            // nil o validate.Errors
+validate.SetMessage("es", "required", "Completá {field}")
+validate.Register("cuit", func(v reflect.Value, param string, parent reflect.Value) bool {
+	return len(v.String()) == 11
+}, map[string]string{"es": "{field} no es un CUIT válido"})
+errs := validate.New("email", "Ese email ya existe")  // error manual con el mismo formato
+errs.Get("email"); errs.Has("email"); errs.Map(); errs.Messages()
+```
+
+---
+
+## 🗄 Base de datos
+
+SQLite por defecto, con lo que hace falta para producción:
+
+- `journal_mode=WAL`, `busy_timeout=5000`, `synchronous=NORMAL`, `foreign_keys=ON`,
+  `temp_store=MEMORY`, transacciones `IMMEDIATE`.
+- **Dos pools:** escritura con **una** conexión y lectura con N (`query_only`). Es lo que elimina
+  los `SQLITE_BUSY` bajo carga concurrente.
+- Go puro: compila para cualquier plataforma sin CGO.
+
+```go
+import "github.com/seip25/bluebird-go/db"
+
+rows, err := db.Query(c, "SELECT id, name FROM users WHERE role = ?", "admin") // []map[string]any
+row, err := db.First(c, "SELECT * FROM users WHERE id = ?", id)                 // o db.ErrNotFound
+var n int64
+err = db.Value(c, &n, "SELECT COUNT(*) FROM users")
+res, err := db.Exec(c, "UPDATE users SET active = ? WHERE id IN (?)", false, []int{1, 2, 3}) // IN expandido
+res.RowsAffected; res.LastInsertID
+
+page, err := db.Default().Paginate(c, 2, 20, 100, "SELECT * FROM orders WHERE user_id = ? ORDER BY id DESC", uid)
+// page.Data, page.Total, page.Page, page.Limit, page.TotalPages
+```
+
+- Placeholders siempre con `?` (en Postgres se convierten a `$1, $2…`). Un slice como argumento
+  expande `IN (?)`. Los `bool` se normalizan a `1/0` en SQLite/MySQL.
+- `db.IsUniqueViolation(err)` detecta duplicados en los tres motores.
+
+### Transacciones
+
+Todo lo que use el `ctx` del callback (`db.*` y `model.*`) corre en la transacción. Si devolvés
+error o hay panic, `ROLLBACK`. Las anidadas usan `SAVEPOINT`.
+
+```go
+err := db.Tx(c, func(ctx context.Context) error {
+	if err := model.Create(ctx, &order); err != nil {
+		return err
+	}
+	res, err := db.Exec(ctx, "UPDATE stock SET qty = qty - ? WHERE product_id = ? AND qty >= ?", 1, pid, 1)
+	if err == nil && res.RowsAffected == 0 {
+		return errors.New("sin stock") // → ROLLBACK
+	}
+	return err
+})
+```
+
+### PostgreSQL / MySQL / varias bases
+
+```go
+import _ "github.com/jackc/pgx/v5/stdlib"   // DB_TYPE=postgres  (driver "pgx")
+import _ "github.com/go-sql-driver/mysql"    // DB_TYPE=mysql (agrega parseTime y utf8mb4)
+
+analytics, err := db.Open(db.Config{Type: "sqlite", File: "database/analytics.db"})
+model.Query[Event](c).On(analytics).All()
+func (Event) Database() *db.DB { return analytics } // o fijo en el modelo
+```
+
+---
+
+## 🧩 Modelos (ORM)
+
+Un struct define **la tabla, el JSON, la validación y lo que acepta Bind**:
+
+```go
+package models
+
+type User struct {
+	model.Base                 // id (autoincrement), created_at, updated_at
+	model.SoftDeletes          // deleted_at: Delete marca en vez de borrar (opcional)
+	Name     string            `db:"name,size:150" json:"name" validate:"trim,required,min=2"`
+	Email    string            `db:"email,unique" json:"email" validate:"trim,lower,required,email"`
+	Password string            `db:"password,hidden,hash" json:"-" validate:"required,password"`
+	Role     string            `db:"role,default:user,index" json:"role" bind:"-"`
+	Settings map[string]any    `db:"settings,nullable" json:"settings"` // JSON automático
+	TeamID   *int64            `db:"team_id,references:teams,ondelete:set_null" json:"team_id"`
+	Posts    []Post            `json:"posts,omitempty"` // relación: no es columna
+}
+
+func init() { model.Register(&User{}) } // para make:migration
+```
+
+| Opción `db:"…"` | Efecto |
+| --- | --- |
+| `nombre` | Columna (por defecto snake_case del campo) |
+| `pk` `auto` `uuid` | Clave primaria, autoincremental, UUID v4 generado al crear |
+| `unique` `index` | Índice único / normal |
+| `nullable` | Permite NULL (los punteros ya lo son) |
+| `size:N` | `VARCHAR(N)` (por defecto 255) |
+| `type:text` / `type:decimal(10,2)` | Tipo SQL explícito |
+| `default:x` | Default en la tabla **y** aplicado en `Create` si el campo está vacío |
+| `hidden` | No se selecciona salvo `WithHidden()` |
+| `hash` | Se hashea con argon2id al crear/actualizar (si no está hasheado) |
+| `json` | Fuerza guardar como JSON (automático para map/slice/struct) |
+| `references:tabla[.col]` `ondelete:cascade` `onupdate:…` | Clave foránea |
+| `-` | Ignorar |
+
+Tabla: `TableName() string` o el plural del tipo (`Category` → `categories`). `model.Base`
+(int64), `model.UUIDBase` (string UUID), `model.SoftDeletes`. Tiempos en UTC.
+
+### CRUD
+
+```go
+u := models.User{Name: "Ana", Email: "ana@x.com", Password: "Secreta123"}
+err := model.Create(c, &u)                  // defaults, timestamps, hash, hooks; setea u.ID
+u, err := model.Find[models.User](c, 1)     // o model.ErrNotFound (→ 404 si lo devolvés)
+users, err := model.All[models.User](c)
+u, err = model.First[models.User](c, map[string]any{"email": "ana@x.com"})
+ok, err := model.Exists[models.User](c, map[string]any{"email": "ana@x.com"})
+n, err := model.Count[models.User](c, map[string]any{"role": "admin"})
+
+u.Name = "Ana María"
+err = model.Save(c, &u)                      // todas las columnas (no pisa hidden vacíos)
+err = model.Update(c, &u, "name", "email")   // solo esas (+ updated_at)
+err = model.Delete(c, &u)                    // soft delete si tiene SoftDeletes
+err = model.Restore(c, &u); err = model.ForceDelete(c, &u)
+err = model.FirstOrCreate(c, map[string]any{"email": e}, &u)
+err = model.UpdateOrCreate(c, map[string]any{"email": e}, &u)
+```
+
+### Consultas
+
+```go
+q := model.Query[models.User](c)
+users, err := q.
+	Where("age >= ? AND created_at > ?", 18, since).   // SQL tuyo: valores SIEMPRE como args
+	OrWhere("role = ?", "admin").
+	WhereEq("active", true).                           // columnas validadas
+	WhereIn("id", []int64{1, 2, 3}).WhereNotIn("id", []int64{9}).
+	WhereNull("deleted_at").WhereNotNull("email").WhereBetween("age", 18, 65).
+	WhereMap(map[string]any{"role": "user", "team_id": nil}).  // nil → IS NULL, slice → IN
+	WhereContains("name", "an").                       // LIKE escapado (ILIKE en Postgres)
+	Search(term, "name", "email").                     // (name LIKE %t% OR email LIKE %t%)
+	Order("created_at DESC, name").Latest().Limit(20).Offset(40).
+	Select("id", "name").WithDeleted().OnlyDeleted().WithHidden().
+	All()                                              // []User
+
+u, err := q.First(); u, err = q.Find(id); n, err := q.Count(); ok, err := q.Exists()
+page, err := q.Paginate(page, 20)                      // *db.Page[User] (limit máx. 100)
+ids, err := q.Pluck("id")
+n, err := model.Query[models.User](c).Where("last_login < ?", t).Update(map[string]any{"active": false})
+n, err = model.Query[models.User](c).WhereEq("role", "guest").Delete() // o ForceDelete / Restore
+sql, args := q.SQL()                                    // depurar
+```
+
+Protecciones: columnas validadas como identificadores, `Order` inválido devuelve error, y
+**`Update`/`Delete` sin condiciones fallan** (`model.ErrNoConditions`).
+
+### Relaciones (sin N+1)
+
+```go
+users, _ := model.All[models.User](c)
+model.LoadMany(c, users, "user_id", func(u *models.User, posts []models.Post) { u.Posts = posts })
+
+posts, _ := model.All[models.Post](c)
+model.LoadOne(c, posts, "user_id", func(p *models.Post, u *models.User) { p.User = u })
+```
+
+### Hooks
+
+```go
+func (u *User) BeforeCreate(ctx context.Context) error { u.Email = strings.ToLower(u.Email); return nil }
+// También: AfterCreate, BeforeUpdate, AfterUpdate, BeforeDelete, AfterDelete
+```
+
+---
+
+## 🔁 Migraciones y seeds
+
+```bash
+bluebird make:migration              # compara app/models con la base y escribe el SQL
+bluebird make:migration add_phone    # con nombre
+bluebird migrate                     # aplica las pendientes (cada una en transacción, por lotes)
+bluebird migrate:status              # aplicadas / pendientes / archivos faltantes
+bluebird migrate:rollback --steps 1  # revierte el último lote (necesita sección Down)
+bluebird migrate:fresh --seed        # borra todo y migra (pide --force en producción)
+bluebird make:seed usuarios          # database/seeds/<fecha>_usuarios.sql
+bluebird seed                        # seeds pendientes (con registro) · seed --force · seed nombre
+```
+
+> El CLI ejecuta estos comandos con `go run .`. En el servidor usá el binario:
+> `./miapp migrate`.
+
+El diff crea tablas (respetando el orden de las claves foráneas), agrega columnas e índices
+nuevos y genera el `Down`. **Nunca borra columnas solo:** las deja comentadas para que decidas.
+No compara cambios de tipo. Si hay migraciones pendientes, `make:migration` se niega (el diff
+saldría duplicado).
+
+```sql
+-- Up
+CREATE TABLE "posts" (
+    "id" INTEGER PRIMARY KEY AUTOINCREMENT,
+    "user_id" INTEGER NOT NULL REFERENCES "users"("id") ON DELETE CASCADE,
+    "title" VARCHAR(200) NOT NULL
+);
+CREATE INDEX IF NOT EXISTS "idx_posts_user_id" ON "posts" ("user_id");
+
+-- Down
+DROP TABLE IF EXISTS "posts";
+```
+
+Migraciones y seeds en Go (se ordenan junto con los archivos):
+
+```go
+migrate.Register("20261112093000_backfill_slugs",
+	func(ctx context.Context) error { _, err := db.Exec(ctx, "UPDATE posts SET slug = lower(title)"); return err },
+	func(ctx context.Context) error { _, err := db.Exec(ctx, "UPDATE posts SET slug = NULL"); return err })
+
+migrate.RegisterSeed("001_admin", func(ctx context.Context) error {
+	return model.FirstOrCreate(ctx, map[string]any{"email": "admin@x.com"}, &models.User{Name: "Admin", Email: "admin@x.com", Password: "…"})
+})
+```
+
+Historial en `_bluebird_migrations` y `_bluebird_seeds`. Los archivos van embebidos en el binario.
+Con `AUTO_MIGRATE=true` (y siempre en escritorio) se aplican al arrancar.
+
+---
+
+## 🔐 Autenticación
+
+La sesión se guarda en una cookie `HttpOnly`, `SameSite=Lax` y `Secure` (si `APP_URL` es https),
+**cifrada y autenticada con AES-256-GCM** (clave derivada de `APP_KEY`): el cliente no puede
+leerla ni modificarla. Cada sesión tiene un id revocable.
+
+```go
+// Login
+user, err := model.Query[models.User](c).WithHidden().WhereEq("email", in.Email).First()
+if err != nil || !hash.Verify(in.Password, user.Password) {
+	return c.FormError("login", validate.New("email", "Credenciales inválidas"), bluebird.M{"Old": in})
+}
+token, err := c.Login(auth.Identity{ID: user.ID, Name: user.Name, Email: user.Email, Role: user.Role,
+	Permissions: []string{"posts.*"}}, auth.Options{TTL: 30 * 24 * time.Hour})
+return c.Redirect("/dashboard")
+
+// Logout: revoca la sesión en el servidor (aunque alguien conserve la cookie) y borra la cookie
+c.Logout()
+
+// Usuario actual (handler, middleware o plantilla: .User / .Auth)
+if u := c.User(); u != nil { u.ID; u.Role; u.HasRole("admin"); u.Can("posts.edit") }
+```
+
+### Proteger rutas
+
+```go
+app.Group("/dashboard", auth.Required())                     // invitados → /login?from=/dashboard ; /api → 401 JSON
+app.Group("", auth.Guest()).Get("/login", LoginPage)          // logueados → /dashboard
+app.Group("/admin", auth.Role("admin", "owner"))              // 403 si no tiene el rol
+app.Get("/reports", Reports, auth.Can("reports.view"))        // permisos: "*", "reports.*", "reports.view"
+auth.Required(auth.GuardOptions{Redirect: "/entrar"})
+```
+
+### API con JWT (apps móviles, scripts, otros servicios)
+
+```go
+token, err := auth.IssueToken(auth.Identity{ID: u.ID, Role: u.Role}, time.Hour) // HS256
+return c.JSON(bluebird.M{"token": token})
+// El cliente envía: Authorization: Bearer <token>   → c.User() funciona igual que con la cookie
+```
+
+Solo se acepta `HS256` (se rechaza `alg: none` y cualquier otro algoritmo), con verificación en
+tiempo constante y `exp`/`nbf`. Las peticiones con `Bearer` y sin cookie de sesión no requieren
+token CSRF. `auth.SignJWT(claims)` / `auth.ParseJWT(token)` para claims propios;
+`JWT_SECRET` permite compartir el secreto con otros servicios.
+
+### Revocación
+
+`Logout`, `auth.Revoke(sid, exp)` y `auth.RevokeToken(token)` invalidan sesiones y JWT. Se guardan
+en la tabla `_bluebird_revoked_sessions` (con copia en memoria) y sobreviven reinicios.
+`AUTH_REVOCATION=memory` o `auth.SetStore(miStore)` (por ejemplo Redis) para cambiarlo.
+
+> **`APP_KEY` es obligatoria en producción** (32+ caracteres): sin ella `Login` falla. En
+> desarrollo se usa una clave temporal (las sesiones se pierden al reiniciar). Generala con
+> `bluebird key:generate --write`.
+
+---
+
+## 🔑 Hash de contraseñas
+
+```go
+h, err := hash.Make("Secreta123")      // $argon2id$v=19$m=19456,t=2,p=1$… (parámetros OWASP)
+ok := hash.Verify("Secreta123", h)     // tiempo constante
+if ok && hash.NeedsRehash(h) { … }     // migra bcrypt/scrypt/parámetros viejos a argon2id
+```
+
+`Verify` también acepta **bcrypt** (`$2a$`, `$2b$`, `$2y$` de Laravel/PHP/Node) y el formato
+**scrypt** de @seip/nextjs (`$scrypt$N=16384,r=8,p=1$salt$hash`), para migrar usuarios
+existentes. Con `hash` en el tag del modelo no hace falta llamarlo a mano.
+
+---
+
+## 🛡 CSRF
+
+Activado por defecto en dos capas:
+
+1. **`http.CrossOriginProtection` (Go 1.25):** rechaza peticiones de otros sitios usando
+   `Sec-Fetch-Site`/`Origin`.
+2. **Token:** valor aleatorio en una cookie `HttpOnly` que debe volver en `X-CSRF-Token` o en el
+   campo `_csrf`. Las plantillas lo tienen en `{{ .CSRF }}` y `<meta name="csrf-token">`;
+   bluebird.js y `Http()` lo envían solos.
+
+```go
+bluebird.New(bluebird.WithCSRF(csrf.Options{Exempt: []string{"/webhooks/"}, TrustedOrigins: []string{"https://admin.midominio.com"}}))
+// o CSRF_EXEMPT=/webhooks/,/api/public/   CSRF_TRUSTED_ORIGINS=https://…
+```
+
+---
+
+## 🚦 Rate limit
+
+```go
+app.Post("/login", Login, ratelimit.PerIP(5, time.Minute))
+app.Group("/api", ratelimit.PerIP(100, time.Minute))
+
+lim := ratelimit.New(10, time.Hour)                // por usuario, por acción…
+app.Post("/reports", Export, lim.Middleware(ratelimit.KeyFunc(func(r *http.Request) string {
+	return "user:" + strconv.FormatInt(auth.Current(r).ID, 10)
+}), ratelimit.Message("Máximo 10 exportaciones por hora")))
+
+if res := lim.Allow("ip:" + c.IP()); !res.Allowed { … res.RetryAfter … }
+lim.Reset(key) // por ejemplo, después de un login correcto
+```
+
+Ventana deslizante en memoria (por proceso). Responde 429 con `Retry-After` y `X-RateLimit-*`
+(JSON para APIs). La IP sale de `TRUSTED_PROXIES`: con `0` (default) se usa la IP TCP y se
+ignoran los headers (cualquiera puede falsificarlos); con nginx usá `1`.
+
+---
+
+## 🧠 Caché en memoria
+
+```go
+var products = cache.New[int64, Product](cache.Options{TTL: 5 * time.Minute, MaxEntries: 10_000})
+
+p, err := products.Remember(id, 0, func() (Product, error) { return model.Find[Product](ctx, id) })
+products.Set(id, p, time.Minute); products.Get(id); products.Delete(id); products.Clear()
+products.DeleteFunc(func(k int64) bool { return k > 100 })
+
+// Caché global string → any
+stats, err := cache.Remember("home:stats", time.Minute, func() (Stats, error) { return loadStats(ctx) })
+cache.Delete("home:stats")
+```
+
+Genérica, con 32 shards (`maphash.Comparable`), limpieza periódica y `Remember` con
+**singleflight**: si 100 requests piden la misma clave a la vez, la función corre una sola vez.
+
+---
+
+## 📁 Subida de archivos
+
+```go
+file, err := c.Upload("avatar", upload.Options{Folder: "avatars", MaxSize: 2 << 20, Types: upload.Images})
+if err != nil { return err } // ErrTooLarge → 413, ErrType/ErrFolder/ErrEmpty → 400
+// file.URL = "/uploads/avatars/6f1c….webp", file.Path, file.Name, file.Original, file.Size, file.MIME
+
+files, err := c.Uploads("docs", upload.Options{Folder: "docs", Types: upload.Documents})
+upload.Delete(file.Path)
+```
+
+- El tipo se detecta **por el contenido** (no se confía en el cliente) y la extensión sale del MIME.
+- Nombre aleatorio (UUID); `KeepOriginalName: true` usa un slug del nombre original + sufijo.
+- HTML, SVG, JS, PHP y XML se rechazan salvo `AllowDangerous: true`.
+- La escritura pasa por **`os.Root`**: path traversal imposible. Las carpetas solo aceptan `a-z0-9_-/`.
+- Se sirven en `/uploads/` con `nosniff`, CSP `sandbox` y descarga forzada para lo que no es
+  imagen/video/audio/PDF.
+- Conjuntos: `upload.Images`, `upload.Documents`, `upload.Media`, o `[]string{"image/*", "application/pdf"}`.
+
+---
+
+## 🔌 WebSocket
+
+Corre **en el mismo binario** (sin un proceso aparte):
+
+```go
+hub := ws.NewHub(ws.Options{
+	RequireAuth: true,                                         // 401 sin sesión
+	CanJoin: func(c *ws.Conn, room string) bool { return strings.HasPrefix(room, "public:") },
+})
+hub.OnConnect(func(c *ws.Conn) { c.Join("lobby") })            // los usuarios entran solos a "user:<id>"
+hub.On("chat", func(c *ws.Conn, m ws.Message) {
+	var in struct{ Text string `json:"text"` }
+	if m.Bind(&in) != nil { return }
+	hub.Broadcast("lobby", "chat", bluebird.M{"from": c.User.Name, "text": in.Text})
+})
+hub.OnDisconnect(func(c *ws.Conn) { … })
+app.WS("/ws", hub)
+
+// Desde cualquier handler:
+hub.ToUser(userID, "notification", bluebird.M{"text": "Nuevo pedido"})
+hub.Broadcast("", "deploy", nil)                                // a todos
+hub.Count("lobby")
+```
+
+Protocolo JSON `{"type", "data", "room"}`. Incluye `ping/pong`, `join/leave` autorizados por
+`CanJoin`, verificación de `Origin` (mismo host + `WS_ALLOWED_ORIGINS`), límite de mensaje
+(64 KB), ping del servidor cada 25 s, cola por conexión (clientes lentos se desconectan) y cierre
+ordenado al apagar. Cliente: [`Bluebird.ws()`](#websocket-y-sse-en-el-navegador).
+
+---
+
+## 📡 Server-Sent Events
+
+```go
+broker := sse.NewBroker()
+app.Get("/events", func(c *bluebird.Ctx) error { return broker.Serve(c.W, c.R, "news") })
+broker.Publish("news", "notice", bluebird.M{"message": "Hola"})
+
+// Stream manual
+app.Get("/progress", func(c *bluebird.Ctx) error {
+	s, err := c.SSE()
+	if err != nil { return err }
+	for i := 0; i <= 100; i += 10 {
+		s.Send("progress", bluebird.M{"pct": i})
+		time.Sleep(200 * time.Millisecond)
+	}
+	return nil
+})
+```
+
+Keep-alive cada 25 s, `retry` configurado, `X-Accel-Buffering: no` para nginx y sin gzip.
+
+---
+
+## 📊 TableQuery
+
+Listados con `?q=&page=&limit=&sort=&dir=&f_<col>=` seguros: las columnas salen de tus listas,
+los valores van como parámetros.
+
+```go
+func UsersAPI(c *bluebird.Ctx) error {
+	q := table.Parse(c.QueryValues(), table.Options{
+		Sortable: []string{"name", "email", "created_at"}, Filterable: []string{"role", "active"},
+		DefaultSort: "created_at", DefaultDir: "desc", DefaultLimit: 25, MaxLimit: 100,
+	})
+	res, err := table.Paginate[models.User](c, q, "name", "email") // columnas de búsqueda (OR)
+	if err != nil { return err }
+	return c.JSON(res) // {data, total, page, limit, totalPages, query}
+}
+
+// Con condiciones fijas (multi-tenant):
+res, err := table.PaginateQuery(model.Query[Order](c).WhereEq("tenant_id", tid), q, "customer")
+```
+
+En plantillas: `{{ .Pagination .res }}`, `href="{{ .res.Query.SortURL "name" }}"`,
+`{{ .res.Query.URL "page" "2" }}`. La búsqueda escapa `%` y `_` y no distingue mayúsculas.
+
+---
+
+## 🔎 SEO
+
+- Cada página: `<title>` con `TITLE_TEMPLATE`, description, keywords, robots, canonical,
+  Open Graph, Twitter Card, JSON-LD (escapado contra `</script>`), favicon con cache busting.
+- `app.SEO(...)` publica `/sitemap.xml` y `/robots.txt`:
+
+```go
+app.SEO(seo.Options{
+	Disallow: []string{"/checkout"},            // se suman a /api/, /admin, /dashboard, /login, /register…
+	Exclude:  []string{"/gracias"},             // fuera del sitemap automático
+	Sitemap: func(ctx context.Context, s *seo.Sitemap) error {
+		posts, err := model.Query[Post](ctx).WhereNotNull("published_at").All()
+		for _, p := range posts {
+			s.Add("/blog/"+p.Slug, seo.LastMod(p.UpdatedAt), seo.ChangeFreq("weekly"), seo.Priority(0.8))
+		}
+		s.AddLocalized("/precios", []string{"es", "en"}) // /es/precios, /en/precios con hreflang
+		return err
+	},
+})
+```
+
+Las rutas GET sin parámetros se agregan solas (salvo privadas y `.NoIndex()`). Fuera de
+producción `robots.txt` bloquea todo (`ROBOTS_BLOCK_NON_PROD=false` para desactivarlo).
+
+---
+
+## 🌍 Traducciones (i18n)
+
+```json
+// resources/lang/es.json  (anidado → "auth.login")
+{ "auth": { "login": "Ingresar", "welcome": "Hola, {name}" } }
+```
+
+```go
+c.T("auth.welcome", "name", u.Name)            // en el idioma de la request
+i18n.T("en", "auth.login")                       // explícito
+```
+```html
+{{ .T "auth.welcome" "name" .User.Name }}  ·  <a href="?lang=en">English</a>
+```
+
+Idioma: `?lang=xx` (se guarda en cookie) → cookie `lang` → `Accept-Language` → `LANG_DEFAULT`.
+Si falta una clave se usa el idioma por defecto y luego la clave misma. `render.Title("clave")`
+también traduce. Los mensajes de validación y de error del framework están en es/en/pt/fr.
+
+---
+
+## 🧱 Middlewares
+
+Stack por defecto (desactivable con `bluebird.WithoutDefaults()`): `RequestID` → `Logger` (slog)
+→ `Secure` → `Gzip` → `BodyLimit` → `csrf.Middleware` → `auth.Middleware` → `i18n.Middleware`.
+
+| Middleware | Descripción |
+| --- | --- |
+| `middleware.RequestID` | `X-Request-ID` + `middleware.GetRequestID(ctx)` |
+| `middleware.Logger(log)` | Método, ruta, status, duración, bytes, IP, id |
+| `middleware.Secure(opts)` | `nosniff`, `X-Frame-Options`, `Referrer-Policy`, `Permissions-Policy`, COOP, HSTS (https), CSP opcional |
+| `middleware.Gzip` | HTML/CSS/JS/JSON/SVG > 1 KB (respeta WebSocket y SSE) |
+| `middleware.BodyLimit(n)` | 413 si el body supera `n` |
+| `middleware.CORS(opts)` | Preflight y headers CORS |
+| `middleware.Timeout(d)` | Cancela el contexto |
+| `middleware.NoCache` · `middleware.BasicAuth(u, p, realm)` · `middleware.Recover(log)` | Varios |
+
+---
+
+## ⏱ Tareas periódicas y hooks
+
+```go
+app.Every(time.Hour, "limpiar-sesiones", func(ctx context.Context) error {
+	_, err := db.Exec(ctx, "DELETE FROM _bluebird_revoked_sessions WHERE expires_at < ?", time.Now().Unix())
+	return err
+})
+app.OnStart(func(ctx context.Context) error { return precalentarCache(ctx) })
+app.OnShutdown(func(ctx context.Context) error { return cola.Flush(ctx) })
+app.Command("user:create", "Crea un usuario admin", func(ctx context.Context, args []string) error { … })
+```
+
+El servidor se apaga ordenadamente con `SIGINT`/`SIGTERM` (termina requests en curso, cierra
+WebSockets, la base y los hooks). `GET /healthz` responde `{"status":"ok"}` (y verifica la base).
+
+---
+
+## 💻 CLI
+
+`bluebird help` muestra todo. **`bluebird make model Post` es igual a `bluebird make:model Post`**
+(lo mismo para `migrate status`, `make crud`, etc.).
+
+### Proyecto
+
+| Comando | Descripción |
+| --- | --- |
+| `bluebird new <nombre>` | Proyecto completo listo para correr |
+| `bluebird dev` | Compila, ejecuta con `APP_DEBUG=true` y reinicia al cambiar `.go`/`.env`; el navegador se recarga solo |
+| `bluebird make:model Post [--soft] [--uuid]` | `app/models/post.go` (se registra solo) |
+| `bluebird make:crud Product` | Modelo + handlers + páginas (DataTable + form) + rutas en `app/routes.go` |
+| `bluebird make:handler Contact` | `app/handlers/contact.go` |
+| `bluebird make:middleware Audit` | `app/middleware/audit.go` |
+| `bluebird make:page about` | `resources/views/pages/about.html` (acepta `blog/post`) |
+| `bluebird make:ui [button input …] [--force]` | Copia componentes UI para editarlos |
+| `bluebird css build` · `css watch` | Tailwind v4 standalone (sin Node) → `public/css/app.css` |
+| `bluebird build [--os linux --arch arm64] [--all] [--desktop] [--out dist]` | Binarios `CGO_ENABLED=0 -trimpath -s -w` (compila el CSS antes) |
+| `bluebird deploy:init` · `deploy [--setup]` · `deploy:rollback` | Ver [Despliegue](#-despliegue-en-vps) |
+
+### Comandos del binario de la app
+
+El CLI los ejecuta con `go run .`; en producción se usan directamente: `./miapp <comando>`.
+
+| Comando | Descripción |
+| --- | --- |
+| `serve [--host --port]` | Servidor HTTP (comando por defecto) |
+| `desktop` | Modo aplicación de escritorio |
+| `routes` | Lista de rutas |
+| `migrate` · `migrate:status` · `migrate:rollback [--steps N]` · `migrate:fresh [--force] [--seed]` | Migraciones |
+| `make:migration [nombre]` · `make:seed <nombre>` | Generadores que necesitan los modelos compilados |
+| `seed [--force] [nombres…]` | Seeds |
+| `key:generate [--write]` | `APP_KEY` nueva (la escribe en `.env`) |
+| `db:backup` | Copia consistente de SQLite con `VACUUM INTO` → `storage/backups/` |
+| `version` · `help` · comandos propios (`app.Command`) | |
+
+---
+
+## 🖥 Aplicación de escritorio
+
+El mismo binario funciona como app de escritorio: levanta el servidor en `127.0.0.1` en un puerto
+libre y abre una ventana de **Edge, Chrome, Chromium o Brave en modo app** (sin pestañas ni barra
+de direcciones). En Windows Edge siempre está instalado. Si no encuentra ninguno abre el navegador
+por defecto.
+
+```bash
+./miapp desktop                          # probarlo
+bluebird build --desktop --all           # binarios que abren la ventana con doble clic (Windows sin consola)
+```
+
+- **Datos en la carpeta del usuario:** `%AppData%\<App>` (Windows), `~/Library/Application Support/<App>`
+  (macOS), `~/.config/<App>` (Linux): base SQLite, uploads, logs y una `APP_KEY` propia por
+  instalación.
+- Las migraciones se aplican solas al arrancar.
+- **Una sola instancia:** si ya está abierta, solo abre otra ventana.
+- Se cierra sola cuando se cierra la última ventana (`DESKTOP_IDLE_EXIT`, 4 s por defecto).
+- Cookies sin `Secure` (corre en `http://127.0.0.1`).
+- Variables: `DESKTOP_BROWSER` (ruta del navegador), `DESKTOP_WIDTH`/`DESKTOP_HEIGHT`, `DESKTOP_DATA_DIR`.
+
+Todo el sistema (auth, SQLite, uploads, WebSocket) funciona igual que en la web. Para firmar los
+ejecutables o crear instaladores (`.msi`, `.dmg`) usá las herramientas de cada plataforma sobre el
+binario de `dist/`.
+
+---
+
+## 🚀 Despliegue en VPS
+
+### Opción 1: asistente (systemd + nginx/Caddy + Certbot)
+
+```bash
+bluebird deploy:init        # pregunta dominio, www, SSH, carpeta, usuario, puerto, arquitectura,
+                            # proxy (nginx | caddy | none), Certbot, email, UFW
+bluebird deploy --setup     # primera vez: prepara el servidor y despliega
+bluebird deploy             # cada vez: compila, sube, migra, reinicia y verifica /healthz
+bluebird deploy:rollback    # vuelve a la versión anterior
+```
+
+Genera en `deploy/` (archivos tuyos, revisalos y versionalos salvo `.env.production`):
+
+| Archivo | Contenido |
+| --- | --- |
+| `<app>.service` | Unidad systemd con `Restart=always`, hardening (`ProtectSystem=strict`, `NoNewPrivileges`, `ReadWritePaths` solo en `shared/`), `TRUSTED_PROXIES=1` |
+| `nginx.conf` / `Caddyfile` | Proxy con WebSocket/SSE, `X-Forwarded-*`, límite de body, caché de `/_bb/` |
+| `setup.sh` | Usuario de sistema, carpetas, systemd, instala nginx + Certbot (o Caddy), certificado, UFW |
+| `deploy.sh` | `bluebird build --os linux`, sube el binario a `releases/<fecha>`, primera vez copia `.env.production`, `migrate`, cambia el symlink `current`, reinicia, health check, conserva 5 releases |
+| `rollback.sh` | Apunta `current` a la release anterior |
+| `.env.production` | Producción con una `APP_KEY` nueva (no se sube a git) |
+
+Estructura en el servidor:
+
+```
+/opt/miapp/
+├── current -> releases/20261112190000
+├── releases/<fecha>/miapp
+└── shared/            # WorkingDirectory: .env, database/app.db, storage/ (sobreviven a los deploys)
+```
+
+> No hace falta PM2: systemd reinicia el proceso, guarda los logs (`journalctl -u miapp -f`) y lo
+> levanta al arrancar el servidor.
+
+### Opción 2: sin proxy (HTTPS automático en el binario)
+
+```bash
+TLS_AUTOCERT=true TLS_DOMAINS=midominio.com,www.midominio.com TLS_EMAIL=yo@midominio.com ./miapp serve
+```
+
+Escucha en `:443` con certificados de Let's Encrypt (renovación automática, guardados en
+`storage/certs`) y redirige `:80` → https. `deploy:init` con proxy `none` lo configura (con
+`CAP_NET_BIND_SERVICE`). También: `TLS_CERT`/`TLS_KEY` para certificados propios.
+
+### Opción 3: a mano
+
+```bash
+bluebird build --os linux --arch amd64
+scp dist/miapp-linux-amd64 servidor:/opt/miapp/miapp
+ssh servidor 'cd /opt/miapp && ./miapp migrate && systemctl restart miapp'
+```
+
+Backups: `./miapp db:backup` (puede programarse con `app.Every` o cron). Para replicación
+continua de SQLite a S3 se puede sumar [Litestream](https://litestream.io).
+
+---
+
+## 🧪 Tests
+
+`App` es un `http.Handler`:
+
+```go
+func TestHome(t *testing.T) {
+	t.Setenv("APP_KEY", strings.Repeat("k", 32))
+	d, _ := db.Open(db.Config{File: filepath.Join(t.TempDir(), "test.db")})
+	db.SetDefault(d)
+	a := app.New(os.DirFS("..")) // tu paquete app (proyecto en el directorio padre)
+	srv := httptest.NewServer(a)
+	defer srv.Close()
+	res, _ := http.Get(srv.URL + "/")
+	if res.StatusCode != 200 { t.Fatal(res.Status) }
+}
+```
+
+`auth.WithIdentity(ctx, &auth.Identity{…})` simula un usuario en tests de funciones. El framework
+tiene tests de integración (render, partials, CSRF, sesiones, revocación, JWT, roles, WebSocket),
+del ORM y migraciones sobre SQLite real, y de cada paquete: `go test -race ./...`.
+
+---
+
+## 🔒 Seguridad por defecto
+
+- Sesiones cifradas y autenticadas (AES-256-GCM), `HttpOnly`, `SameSite=Lax`, `Secure` en https,
+  revocables.
+- JWT solo HS256, comparación en tiempo constante, `exp`/`nbf`.
+- argon2id con parámetros OWASP; rehash automático de hashes viejos.
+- CSRF de dos capas (`CrossOriginProtection` + token).
+- `html/template` escapa según el contexto (HTML, atributos, JS, URLs); JSON-LD y datos de
+  componentes escapados contra `</script>`; claves sensibles nunca se envían a DataTables.
+- Anti mass-assignment en `Bind` (`bind:"-"`), validación declarativa.
+- ORM: identificadores validados, valores siempre parametrizados, sin `UPDATE`/`DELETE` masivos
+  accidentales.
+- Uploads: MIME real, sin ejecutables, `os.Root`, servidos con `nosniff` + CSP `sandbox`.
+- Headers de seguridad, HSTS en https, límite de body, timeouts del servidor (Slowloris).
+- Rate limit con IP real que no se puede falsificar (`TRUSTED_PROXIES`).
+- Redirects post-login solo a rutas locales (`safeRedirect` en el proyecto generado).
+- WebSocket con verificación de `Origin`, auth y límite de tamaño.
+- `config` en plantillas nunca expone claves, secretos ni contraseñas.
+
+---
+
+## 🔄 Equivalencias con @seip/nextjs y Lila
+
+| @seip/nextjs / Lila | BlueBird |
+| --- | --- |
+| `db.query(sql, params)` / `{ return_row: true }` | `db.Query(c, sql, args…)` / `db.First(…)` |
+| `db.paginate`, `db.transaction` | `db.Default().Paginate`, `db.Tx(c, fn)` |
+| `class User extends Model { static schema }` | `type User struct { model.Base; … }` con tags `db`/`validate` |
+| `User.create/find/first/update/delete/restore` | `model.Create/Find/First/Update/Delete/Restore` |
+| `User.all({ where: { age: { $gte: 18 } } })` | `model.Query[User](c).Where("age >= ?", 18).All()` |
+| `oneMany` / `belongsTo` | `model.LoadMany` / `model.LoadOne` |
+| `npx seip make:migration` / `migrate` / `seed` | `bluebird make:migration` / `migrate` / `seed` |
+| `Auth.login/logout/user/handleProxy` | `c.Login`, `c.Logout`, `c.User`, `auth.Required/Guest/Role` |
+| `Hash.make/verify/needsRehash` | `hash.Make/Verify/NeedsRehash` (argon2id; acepta scrypt/bcrypt) |
+| `RateLimit.check` | `ratelimit.PerIP`, `ratelimit.New(...).Allow` |
+| `new Validator(rules, "es")` | struct tags + `bluebird.Bind[T](c)` |
+| `Upload.save` | `c.Upload(field, upload.Options{…})` |
+| `TableQuery.parse/paginate` | `table.Parse`, `table.Paginate[T]` |
+| `Seo.registerRoute`, sitemap/robots | `app.SEO(seo.Options{Sitemap: …})` |
+| `WebSocketManager` (worker PM2) | `ws.NewHub` en el mismo binario + `Bluebird.ws()` |
+| `make:ecosystem` + `nginx:conf` | `bluebird deploy:init` (systemd + nginx/Caddy + Certbot) |
+| `make:desktop` (Electron) | `./miapp desktop` / `bluebird build --desktop` (sin Electron) |
+| `render(request, "page", title=…)` (Lila) | `c.Render("page", data, render.Title(…))` |
+| `lila-client.js`, `data-lila-outlet`, `Lila.navigate` | `bluebird.js`, `data-bb-outlet`, `Bluebird.navigate` |
+| `lila("toast", …)`, `Http()`, `data-lila-form` | `bb("toast", …)`, `Http()`, `data-bb-form` |
+| `{{ datatable(…) }}`, `{{ carousel(…) }}` | `{{ datatable … }}`, `{{ carousel … }}` |
+| `make:ui` (componentes React) | `bluebird make:ui` (componentes Go template + Tailwind) |
+
+---
+
+## 🗺 Roadmap
+
+Implementado en esta versión: todo lo documentado arriba. Próximos pasos propuestos:
+
+- **Mailer** SMTP con plantillas HTML (`mail.Send`; `app.Views.RenderString` ya permite renderizarlas).
+- **Cola de jobs persistida en SQLite** con reintentos (`jobs.Dispatch`), además de `app.Every`.
+- **Panel admin automático** a partir de los modelos registrados (listado con TableQuery + forms).
+- **OAuth** (Google/GitHub) como en Lila.
+- Optimización de imágenes (redimensionado/WebP) en uploads.
+- Rutas localizadas (`/es/…`, `/en/…`) y helper `hreflang`.
+- Métricas (`/_bb/stats`) protegidas y panel de logs.
+- Instaladores de escritorio (`.msi`/`.dmg`/AppImage) desde `bluebird build --desktop`.
+
+---
+
+## 📄 Licencia
+
+MIT © Andres Paiva. `assets/js/tailwind.js` es `@tailwindcss/browser` 4.3.2 (MIT, Tailwind Labs).

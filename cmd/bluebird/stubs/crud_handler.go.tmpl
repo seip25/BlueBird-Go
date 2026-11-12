@@ -1,0 +1,104 @@
+package handlers
+
+import (
+	bluebird "github.com/seip25/bluebird-go"
+	"github.com/seip25/bluebird-go/model"
+	"github.com/seip25/bluebird-go/render"
+	"github.com/seip25/bluebird-go/table"
+
+	"[[.Module]]/app/models"
+)
+
+// [[.Var]]Input is what the form may change (anti mass-assignment).
+type [[.Var]]Input struct {
+	Title  string `json:"title" validate:"trim,required,max=200" label:"Título"`
+	Body   string `json:"body" validate:"max=5000" label:"Descripción"`
+	Active bool   `json:"active"`
+}
+
+func (in [[.Var]]Input) apply(item *models.[[.Type]]) {
+	item.Title, item.Body, item.Active = in.Title, in.Body, in.Active
+}
+
+// [[.Plural]]Index shows the table (data from [[.Plural]]List).
+func [[.Plural]]Index(c *bluebird.Ctx) error {
+	return c.Render("[[.Table]]/index", nil, render.Title("[[.Plural]]"), render.NoIndex())
+}
+
+// [[.Plural]]List is the JSON API: /api/[[.Table]]?q=&page=&limit=&sort=&dir=
+func [[.Plural]]List(c *bluebird.Ctx) error {
+	q := table.Parse(c.QueryValues(), table.Options{
+		Sortable: []string{"id", "title", "created_at"}, Filterable: []string{"active"},
+		DefaultSort: "id", DefaultDir: "desc", DefaultLimit: 100,
+	})
+	res, err := table.Paginate[models.[[.Type]]](c, q, "title", "body")
+	if err != nil {
+		return err
+	}
+	return c.JSON(res)
+}
+
+// [[.Plural]]New shows the empty form.
+func [[.Plural]]New(c *bluebird.Ctx) error {
+	return c.Render("[[.Table]]/form", bluebird.M{"item": models.[[.Type]]{Active: true}, "action": "/[[.Table]]"}, render.Title("Nuevo"))
+}
+
+// [[.Plural]]Store creates a record.
+func [[.Plural]]Store(c *bluebird.Ctx) error {
+	in, err := bluebird.Bind[ [[.Var]]Input ](c)
+	var item models.[[.Type]]
+	in.apply(&item)
+	if err != nil {
+		return c.FormError("[[.Table]]/form", err, bluebird.M{"item": item, "action": "/[[.Table]]"})
+	}
+	if err := model.Create(c, &item); err != nil {
+		return err
+	}
+	return c.Redirect("/[[.Table]]")
+}
+
+// [[.Plural]]Edit shows the form with the record (404 if it does not exist).
+func [[.Plural]]Edit(c *bluebird.Ctx) error {
+	item, err := find[[.Type]](c)
+	if err != nil {
+		return err
+	}
+	return c.Render("[[.Table]]/form", bluebird.M{"item": item, "action": c.Path()[:len(c.Path())-len("/edit")]}, render.Title("Editar"))
+}
+
+// [[.Plural]]Update saves the changes.
+func [[.Plural]]Update(c *bluebird.Ctx) error {
+	item, err := find[[.Type]](c)
+	if err != nil {
+		return err
+	}
+	in, err := bluebird.Bind[ [[.Var]]Input ](c)
+	in.apply(&item)
+	if err != nil {
+		return c.FormError("[[.Table]]/form", err, bluebird.M{"item": item, "action": c.Path()})
+	}
+	if err := model.Save(c, &item); err != nil {
+		return err
+	}
+	return c.Redirect("/[[.Table]]")
+}
+
+// [[.Plural]]Destroy deletes a record (DELETE /api/[[.Table]]/{id}).
+func [[.Plural]]Destroy(c *bluebird.Ctx) error {
+	item, err := find[[.Type]](c)
+	if err != nil {
+		return err
+	}
+	if err := model.Delete(c, &item); err != nil {
+		return err
+	}
+	return c.OK("Eliminado")
+}
+
+func find[[.Type]](c *bluebird.Ctx) (models.[[.Type]], error) {
+	[[if .UUID]]return model.Find[models.[[.Type]]](c, c.Param("id"))[[else]]id, err := c.ParamInt("id")
+	if err != nil {
+		return models.[[.Type]]{}, err
+	}
+	return model.Find[models.[[.Type]]](c, id)[[end]]
+}

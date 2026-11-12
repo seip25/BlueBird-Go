@@ -1,0 +1,14 @@
+<!DOCTYPE html>
+<html lang="{{ .Page.Lang }}">
+<head>
+  {{ template "bluebird/meta" . }}
+  {{ tailwind }}
+  {{ block "head" . }}{{ end }}
+</head>
+<body data-layout="{{ .Layout }}" class="{{ if .Page.BodyClass }}{{ .Page.BodyClass }}{{ else }}min-h-screen bg-slate-50 text-slate-900 antialiased dark:bg-slate-950 dark:text-slate-100{{ end }}">
+  {{ block "header" . }}{{ end }}
+  <main data-bb-outlet>{{ template "content" . }}{{ block "scripts" . }}{{ end }}</main>
+  {{ block "footer" . }}{{ end }}
+  {{ bluebird }}
+</body>
+</html>

@@ -1,0 +1,8 @@
+# Migraciones
+
+    ./[[.Name]] make:migration            # compara app/models con la base y genera el SQL
+    ./[[.Name]] migrate                   # aplica las pendientes (también: bluebird migrate)
+    ./[[.Name]] migrate:status
+    ./[[.Name]] migrate:rollback
+
+Cada archivo tiene secciones `-- Up` y `-- Down`. Se embeben en el binario.

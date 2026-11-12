@@ -1,0 +1,19 @@
+package models
+
+import "github.com/seip25/bluebird-go/model"
+
+// [[.Type]] is stored in the "[[.Table]]" table.
+//
+// db tags:       name,size:N,unique,index,nullable,hidden,hash,default:X,type:text,references:users,ondelete:cascade
+// validate tags: required,min=,max=,email,url,in=a|b,pattern=…   (see the README)
+type [[.Type]] struct {
+	[[if .UUID]]model.UUIDBase[[else]]model.Base[[end]]
+	[[- if .Soft]]
+	model.SoftDeletes
+	[[- end]]
+	Title  string `db:"title,size:200" json:"title" validate:"trim,required,max=200" label:"Título"`
+	Body   string `db:"body,type:text" json:"body" validate:"max=5000" label:"Descripción"`
+	Active bool   `db:"active,default:true" json:"active"`
+}
+
+func init() { model.Register(&[[.Type]]{}) }
