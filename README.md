@@ -11,8 +11,7 @@ bluebird new miapp && cd miapp && bluebird dev
 ```
 
 Una landing + login + panel hecha con BlueBird pesa **~15–22 MB** (un binario con plantillas, JS,
-CSS y migraciones embebidas) y usa **~20–60 MB de RAM**, frente a los 200 MB–1 GB de RAM y
-600 MB–1,2 GB en disco de una app Next.js equivalente. En el VPS solo quedan el binario, `.env` y
+CSS y migraciones embebidas) y usa aprox. **~20–60 MB de RAM**.En el VPS solo quedan el binario, `.env` y
 `database/app.db`.
 
 | Módulo | Para qué sirve | Import |
