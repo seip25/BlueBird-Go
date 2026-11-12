@@ -1,0 +1,19 @@
+package app
+
+import (
+	"io/fs"
+
+	bluebird "github.com/seip25/bluebird-go"
+	"github.com/seip25/bluebird-go/seo"
+
+	_ "[[.Module]]/app/models" // registers the models (make:migration)
+)
+
+// New builds the application.
+func New(files fs.FS) *bluebird.App {
+	a := bluebird.New(bluebird.WithFS(files))
+	Routes(a)
+	a.SEO(seo.Options{}) // /sitemap.xml + /robots.txt
+	Seeds()
+	return a
+}

@@ -31,3 +31,11 @@ go.work.sum
 # Editor/IDE
 # .idea/
 # .vscode/
+
+# BlueBird
+/dist/
+/.bluebird/
+/storage/
+*.db
+*.db-shm
+*.db-wal

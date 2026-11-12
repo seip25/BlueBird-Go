@@ -1,0 +1,28 @@
+{{ define "bluebird/meta" }}
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ .Page.FullTitle }}</title>
+  {{ with .Page.Description }}<meta name="description" content="{{ . }}">{{ end }}
+  {{ with .Page.Keywords }}<meta name="keywords" content="{{ . }}">{{ end }}
+  {{ with .Page.Author }}<meta name="author" content="{{ . }}">{{ end }}
+  {{ with .Page.Robots }}<meta name="robots" content="{{ . }}">{{ end }}
+  {{ with .Page.ThemeColor }}<meta name="theme-color" content="{{ . }}">{{ end }}
+  <meta name="csrf-token" content="{{ .CSRFToken }}">
+  {{ with .Page.Canonical }}<link rel="canonical" href="{{ . }}">{{ end }}
+  <meta property="og:type" content="{{ .Page.OGType }}">
+  <meta property="og:title" content="{{ .Page.FullTitle }}">
+  {{ with .Page.Description }}<meta property="og:description" content="{{ . }}">{{ end }}
+  {{ with .Page.URL }}<meta property="og:url" content="{{ . }}">{{ end }}
+  {{ with .Page.SiteName }}<meta property="og:site_name" content="{{ . }}">{{ end }}
+  {{ with .Page.Image }}<meta property="og:image" content="{{ . }}"><meta name="twitter:image" content="{{ . }}">{{ end }}
+  <meta name="twitter:card" content="{{ if .Page.Image }}summary_large_image{{ else }}summary{{ end }}">
+  <meta name="twitter:title" content="{{ .Page.FullTitle }}">
+  {{ with .Page.Description }}<meta name="twitter:description" content="{{ . }}">{{ end }}
+  {{ range .Page.Meta }}{{ if .Property }}<meta property="{{ .Property }}" content="{{ .Content }}">{{ else }}<meta name="{{ .Name }}" content="{{ .Content }}">{{ end }}{{ end }}
+  {{ with .Page.Icon }}<link rel="icon" href="{{ . }}">{{ end }}
+  <script>try{var t=localStorage.getItem("bb-theme");if(t==="dark"||(!t&&matchMedia("(prefers-color-scheme: dark)").matches))document.documentElement.classList.add("dark")}catch(e){}</script>
+  {{ range .Page.Styles }}<link rel="stylesheet" href="{{ . }}" data-bb-head>{{ end }}
+  {{ range .Page.Scripts }}<script src="{{ . }}" defer data-bb-head></script>{{ end }}
+  {{ .Page.JSONLD }}
+  {{ .Page.Head }}
+{{ end }}

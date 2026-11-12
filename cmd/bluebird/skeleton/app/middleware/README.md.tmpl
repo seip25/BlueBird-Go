@@ -1,0 +1,8 @@
+# Middlewares
+
+Un middleware es `func(http.Handler) http.Handler`. Crealo con:
+
+    bluebird make:middleware Audit
+
+y usalo en una ruta (`a.Get("/x", h, middleware.Audit)`), en un grupo
+(`a.Group("/admin", middleware.Audit)`) o global (`a.Use(middleware.Audit)`).

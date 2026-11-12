@@ -1,0 +1,14 @@
+package middleware
+
+import "net/http"
+
+// [[.Type]] runs before the handlers it wraps:
+//
+//	a.Get("/x", handler, middleware.[[.Type]])   a.Group("/admin", middleware.[[.Type]])   a.Use(middleware.[[.Type]])
+func [[.Type]](next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// before
+		next.ServeHTTP(w, r)
+		// after
+	})
+}

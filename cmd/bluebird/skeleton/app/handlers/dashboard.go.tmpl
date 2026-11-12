@@ -1,0 +1,36 @@
+package handlers
+
+import (
+	bluebird "github.com/seip25/bluebird-go"
+	"github.com/seip25/bluebird-go/model"
+	"github.com/seip25/bluebird-go/render"
+	"github.com/seip25/bluebird-go/table"
+
+	"[[.Module]]/app/models"
+)
+
+// Dashboard is the private panel.
+func Dashboard(c *bluebird.Ctx) error {
+	total, err := model.Count[models.User](c, nil)
+	if err != nil {
+		return err
+	}
+	admins, err := model.Count[models.User](c, map[string]any{"role": "admin"})
+	if err != nil {
+		return err
+	}
+	return c.Render("dashboard", bluebird.M{"total": total, "admins": admins}, render.Title("dashboard.title"), render.NoIndex())
+}
+
+// UsersAPI lists users: /api/users?q=&page=&limit=&sort=&dir=&f_role=
+func UsersAPI(c *bluebird.Ctx) error {
+	q := table.Parse(c.QueryValues(), table.Options{
+		Sortable: []string{"id", "name", "email", "created_at"}, Filterable: []string{"role"},
+		DefaultSort: "id", DefaultDir: "desc", DefaultLimit: 100,
+	})
+	res, err := table.Paginate[models.User](c, q, "name", "email")
+	if err != nil {
+		return err
+	}
+	return c.JSON(res)
+}

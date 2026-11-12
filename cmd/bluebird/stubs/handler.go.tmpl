@@ -1,0 +1,11 @@
+package handlers
+
+import (
+	bluebird "github.com/seip25/bluebird-go"
+	"github.com/seip25/bluebird-go/render"
+)
+
+// [[.Type]] handles GET /[[.Snake]].
+func [[.Type]](c *bluebird.Ctx) error {
+	return c.Render("[[.Snake]]", bluebird.M{}, render.Title("[[.Type]]"))
+}

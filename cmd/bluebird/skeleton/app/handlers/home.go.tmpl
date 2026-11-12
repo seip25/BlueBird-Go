@@ -1,0 +1,23 @@
+package handlers
+
+import (
+	bluebird "github.com/seip25/bluebird-go"
+	"github.com/seip25/bluebird-go/config"
+	"github.com/seip25/bluebird-go/render"
+)
+
+// Home is the landing page.
+func Home(c *bluebird.Ctx) error {
+	return c.Render("home", bluebird.M{
+		"features": []bluebird.M{
+			{"icon": "⚡", "title": c.T("home.f1.title"), "text": c.T("home.f1.text")},
+			{"icon": "🔐", "title": c.T("home.f2.title"), "text": c.T("home.f2.text")},
+			{"icon": "📦", "title": c.T("home.f3.title"), "text": c.T("home.f3.text")},
+		},
+	},
+		render.Title("home.title"),
+		render.Description("home.description"),
+		render.Canonical(""),
+		render.JSONLD(bluebird.M{"@context": "https://schema.org", "@type": "WebSite", "name": config.Get("APP_TITLE", config.AppName()), "url": config.AppURL()}),
+	)
+}

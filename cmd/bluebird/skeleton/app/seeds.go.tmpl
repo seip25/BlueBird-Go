@@ -1,0 +1,26 @@
+package app
+
+import (
+	"context"
+
+	"github.com/seip25/bluebird-go/config"
+	"github.com/seip25/bluebird-go/migrate"
+	"github.com/seip25/bluebird-go/model"
+
+	"[[.Module]]/app/models"
+)
+
+// Seeds registers Go seeds (run with `./[[.Name]] seed`).
+func Seeds() {
+	migrate.RegisterSeed("001_admin_user", func(ctx context.Context) error {
+		password := config.Get("ADMIN_PASSWORD")
+		if password == "" {
+			if config.IsProduction() {
+				return nil // never create default credentials in production
+			}
+			password = "Admin12345"
+		}
+		admin := models.User{Name: "Admin", Email: config.Get("ADMIN_EMAIL", "admin@example.com"), Password: password, Role: "admin"}
+		return model.FirstOrCreate(ctx, map[string]any{"email": admin.Email}, &admin)
+	})
+}

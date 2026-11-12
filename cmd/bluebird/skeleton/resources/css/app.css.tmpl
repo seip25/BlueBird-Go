@@ -1,0 +1,8 @@
+/* Tailwind v4 entry point: `bluebird css build` compiles it to public/css/app.css
+   (no Node.js needed). In debug the browser runtime is used instead. */
+@import "tailwindcss";
+@source "../views";
+@source "../../public/js";
+@source "../../.bluebird/framework";
+
+@custom-variant dark (&:where(.dark, .dark *));

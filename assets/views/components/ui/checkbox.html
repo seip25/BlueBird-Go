@@ -1,0 +1,18 @@
+{{/*
+  {{ template "ui/checkbox" (dict "name" "terms" "label" "Acepto los términos" "checked" true) }}
+  {{ template "ui/switch" (dict "name" "notifications" "label" "Notificaciones" "checked" true) }}
+*/}}
+{{ define "ui/checkbox" }}
+<label class="flex items-start gap-3 text-sm {{ .class }}">
+  <input type="checkbox" name="{{ .name }}" value="{{ or .value "1" }}" {{ if .checked }}checked{{ end }} {{ if .required }}required{{ end }} {{ .attrs }}
+    class="mt-0.5 h-4 w-4 rounded border-slate-300 text-blue-600 focus:ring-blue-500 dark:border-slate-600">
+  <span><span class="font-medium">{{ .label }}</span>{{ with .description }}<span class="block text-xs text-slate-500">{{ . }}</span>{{ end }}</span>
+</label>
+{{ end }}
+{{ define "ui/switch" }}
+<label class="inline-flex cursor-pointer items-center gap-3 text-sm {{ .class }}">
+  <input type="checkbox" name="{{ .name }}" value="{{ or .value "1" }}" class="peer sr-only" {{ if .checked }}checked{{ end }} {{ .attrs }}>
+  <span class="relative h-6 w-11 rounded-full bg-slate-300 transition after:absolute after:left-0.5 after:top-0.5 after:h-5 after:w-5 after:rounded-full after:bg-white after:shadow after:transition peer-checked:bg-blue-600 peer-checked:after:translate-x-5 peer-focus-visible:ring-2 peer-focus-visible:ring-blue-500/50 dark:bg-slate-700"></span>
+  <span class="font-medium">{{ .label }}</span>
+</label>
+{{ end }}
