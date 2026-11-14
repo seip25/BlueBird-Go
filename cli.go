@@ -78,9 +78,13 @@ func (a *App) printHelp() {
 	w.Flush()
 }
 
-// Migrator returns a migrator for the default connection and the project FS.
+// Migrator returns a migrator for the app's scoped DB (or default connection) and the project FS.
 func (a *App) Migrator() *migrate.Migrator {
-	m := migrate.New(db.Default(), a.FS)
+	d := a.DB
+	if d == nil {
+		d = db.Default()
+	}
+	m := migrate.New(d, a.FS)
 	m.Log = func(format string, args ...any) { fmt.Printf(format+"\n", args...) }
 	return m
 }
@@ -96,11 +100,29 @@ func (a *App) registerCommands() {
 		return a.Serve(ctx, *host+":"+*port)
 	})
 	a.Command("desktop", "Run as a desktop app (local server + browser window in app mode)", func(ctx context.Context, args []string) error {
-		return desktop.Run(ctx, desktop.Options{
-			Name:     config.Get("APP_TITLE", config.AppName()),
-			Register: func(p string, h http.Handler) { a.mux.Handle("GET "+p, h) },
-			Serve:    a.ServeListener,
-		})
+		fs := flag.NewFlagSet("desktop", flag.ContinueOnError)
+		addr := fs.String("addr", "", "listen address (e.g. 0.0.0.0:0 for LAN; default 127.0.0.1:0)")
+		noIdle := fs.Bool("no-idle-exit", false, "keep running when all windows are closed")
+		tray := fs.Bool("tray", false, "show system tray icon and keep running in background")
+		if err := fs.Parse(args); err != nil {
+			return err
+		}
+		o := a.opts.desktop
+		if o.Name == "" {
+			o.Name = config.Get("APP_TITLE", config.AppName())
+		}
+		if *addr != "" {
+			o.ListenAddr = *addr
+		}
+		if *noIdle {
+			o.NoIdleExit = true
+		}
+		if *tray {
+			o.Tray = true
+		}
+		o.Register = func(p string, h http.Handler) { a.mux.Handle("GET "+p, h) }
+		o.Serve = a.ServeListener
+		return desktop.Run(ctx, o)
 	})
 	a.Command("routes", "List the registered routes", func(ctx context.Context, args []string) error {
 		w := tabwriter.NewWriter(os.Stdout, 0, 2, 3, ' ', 0)
@@ -225,16 +247,15 @@ func (a *App) registerCommands() {
 		return nil
 	})
 	a.Command("db:backup", "Copy the SQLite database to storage/backups (VACUUM INTO)", func(ctx context.Context, args []string) error {
-		d := db.Default()
+		d := a.DB
+		if d == nil {
+			d = db.Default()
+		}
 		if d.Dialect() != db.SQLite {
 			return errors.New("db:backup supports SQLite only (use pg_dump / mysqldump)")
 		}
-		dir := config.Path("storage", "backups")
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return err
-		}
-		file := filepath.Join(dir, "backup-"+time.Now().Format("20060102-150405")+".db")
-		if _, err := d.Exec(ctx, "VACUUM INTO ?", file); err != nil {
+		file := config.Path("storage", "backups", "backup-"+time.Now().Format("20060102-150405")+".db")
+		if err := d.BackupTo(ctx, file); err != nil {
 			return err
 		}
 		fmt.Println("Backup:", file)

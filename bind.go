@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"mime/multipart"
 	"net/http"
 	"net/url"
@@ -36,54 +35,121 @@ func Bind[T any](c *Ctx) (T, error) {
 	return v, err
 }
 
-// Bind decodes into v (pointer to struct) and validates it.
+// Bind decodes into v (pointer to struct or map[string]any) and validates structs.
 func (c *Ctx) Bind(v any) error {
 	if err := c.Decode(v); err != nil {
 		return err
 	}
-	return validate.Struct(v, c.Lang())
+	if rv := reflect.ValueOf(v); rv.Kind() == reflect.Pointer && rv.Elem().Kind() == reflect.Struct {
+		return validate.Struct(v, c.Lang())
+	}
+	return nil
 }
 
-// Decode decodes into v without validating.
+// BindMap decodes the request body or query parameters into a dynamic map.
+func (c *Ctx) BindMap(dst *map[string]any) error {
+	if dst == nil {
+		return errors.New("bind: nil destination map")
+	}
+	return c.Decode(dst)
+}
+
+var anyType = reflect.TypeOf((*any)(nil)).Elem()
+
+func isBindableMap(t reflect.Type) bool {
+	return t.Kind() == reflect.Map && t.Key().Kind() == reflect.String &&
+		(t.Elem() == anyType || t.Elem().Kind() == reflect.String)
+}
+
+// Decode decodes into v (pointer to struct, *map[string]any, or *map[string]string) without validating.
 func (c *Ctx) Decode(v any) error {
 	rv := reflect.ValueOf(v)
-	if rv.Kind() != reflect.Pointer || rv.Elem().Kind() != reflect.Struct {
-		return fmt.Errorf("bind: expected pointer to struct, got %T", v)
+	if rv.Kind() != reflect.Pointer || rv.IsNil() {
+		return fmt.Errorf("bind: expected non-nil pointer to struct or map, got %T", v)
 	}
+	elem := rv.Elem()
+	isStruct := elem.Kind() == reflect.Struct
+	isMap := isBindableMap(elem.Type())
+	if !isStruct && !isMap {
+		return fmt.Errorf("bind: expected pointer to struct or map[string]any, got %T", v)
+	}
+
 	r := c.R
-	ct := r.Header.Get("Content-Type")
+	ct := strings.ToLower(r.Header.Get("Content-Type"))
 	switch {
 	case strings.HasPrefix(ct, "application/json"):
-		body, err := io.ReadAll(r.Body)
+		body, err := c.RawBody()
 		if err != nil {
 			return err // includes *http.MaxBytesError (413)
 		}
 		if len(strings.TrimSpace(string(body))) > 0 {
-			if err := decodeJSON(rv.Elem(), body); err != nil {
-				return err
+			if isStruct {
+				if err := decodeJSON(elem, body); err != nil {
+					return err
+				}
+			} else if err := json.Unmarshal(body, v); err != nil {
+				return BadRequest("invalid JSON: " + err.Error())
 			}
+		} else if isMap && elem.IsNil() {
+			elem.Set(reflect.MakeMap(elem.Type()))
 		}
 	case strings.HasPrefix(ct, "multipart/form-data"):
 		if err := c.parseMultipart(); err != nil {
 			return BadRequest("invalid form")
 		}
-		if err := decodeValues(rv.Elem(), r.MultipartForm.Value, r.MultipartForm.File); err != nil {
-			return err
+		if isStruct {
+			if err := decodeValues(elem, r.MultipartForm.Value, r.MultipartForm.File); err != nil {
+				return err
+			}
+		} else {
+			decodeValuesToMap(elem, r.MultipartForm.Value)
 		}
-	case r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodDelete && r.ContentLength == 0:
-		if err := decodeValues(rv.Elem(), r.URL.Query(), nil); err != nil {
-			return err
+	case r.Method == http.MethodGet || r.Method == http.MethodHead || (r.Method == http.MethodDelete && r.ContentLength == 0):
+		if isStruct {
+			if err := decodeValues(elem, r.URL.Query(), nil); err != nil {
+				return err
+			}
+		} else {
+			decodeValuesToMap(elem, r.URL.Query())
 		}
 	default:
 		if err := r.ParseForm(); err != nil {
 			return BadRequest("invalid form")
 		}
-		if err := decodeValues(rv.Elem(), r.PostForm, nil); err != nil {
-			return err
+		if isStruct {
+			if err := decodeValues(elem, r.PostForm, nil); err != nil {
+				return err
+			}
+		} else {
+			decodeValuesToMap(elem, r.PostForm)
 		}
 	}
-	resetProtected(rv.Elem())
+	if isStruct {
+		resetProtected(elem)
+	}
 	return nil
+}
+
+func decodeValuesToMap(dst reflect.Value, values url.Values) {
+	if dst.IsNil() {
+		dst.Set(reflect.MakeMap(dst.Type()))
+	}
+	isStringVal := dst.Type().Elem().Kind() == reflect.String
+	for k, vs := range values {
+		if k == "_csrf" || len(vs) == 0 {
+			continue
+		}
+		if isStringVal {
+			dst.SetMapIndex(reflect.ValueOf(k), reflect.ValueOf(vs[len(vs)-1]))
+			continue
+		}
+		if len(vs) == 1 {
+			dst.SetMapIndex(reflect.ValueOf(k), reflect.ValueOf(vs[0]))
+		} else {
+			cp := append([]string(nil), vs...)
+			dst.SetMapIndex(reflect.ValueOf(k), reflect.ValueOf(cp))
+		}
+	}
 }
 
 // decodeJSON decodes field by field so that form submissions sent as JSON by

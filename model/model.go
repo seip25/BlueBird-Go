@@ -125,11 +125,14 @@ func Registered() []*Meta {
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
-func dbFor(meta *Meta) *db.DB {
+func dbFor(ctx context.Context, meta *Meta) *db.DB {
 	if d, ok := reflect.New(meta.Type).Interface().(Databaser); ok {
 		if conn := d.Database(); conn != nil {
 			return conn
 		}
+	}
+	if conn := db.ContextDB(ctx); conn != nil {
+		return conn
 	}
 	return db.Default()
 }
@@ -204,7 +207,7 @@ func Create[T any](ctx context.Context, v *T) error {
 	if err != nil {
 		return err
 	}
-	d := dbFor(meta)
+	d := dbFor(ctx, meta)
 	for _, f := range meta.Fields {
 		if err := f.setDefault(rv); err != nil {
 			return err
@@ -277,7 +280,7 @@ func Update[T any](ctx context.Context, v *T, columns ...string) error {
 	if err != nil {
 		return err
 	}
-	d := dbFor(meta)
+	d := dbFor(ctx, meta)
 	only := map[string]bool{}
 	for _, c := range columns {
 		if meta.Field(c) == nil {
@@ -347,7 +350,7 @@ func remove[T any](ctx context.Context, v *T, force bool) error {
 		}
 	}
 	pkVal, _ := meta.PK.value(rv)
-	q := Query[T](ctx).WithDeleted().Where(dbFor(meta).Quote(meta.PK.Column)+" = ?", pkVal)
+	q := Query[T](ctx).WithDeleted().Where(dbFor(ctx, meta).Quote(meta.PK.Column)+" = ?", pkVal)
 	var n int64
 	if force || !meta.SoftDeletes() {
 		n, err = q.ForceDelete()
@@ -380,7 +383,7 @@ func Restore[T any](ctx context.Context, v *T) error {
 		return fmt.Errorf("model: %s does not use SoftDeletes", meta.Name)
 	}
 	pkVal, _ := meta.PK.value(rv)
-	_, err = Query[T](ctx).OnlyDeleted().Where(dbFor(meta).Quote(meta.PK.Column)+" = ?", pkVal).Restore()
+	_, err = Query[T](ctx).OnlyDeleted().Where(dbFor(ctx, meta).Quote(meta.PK.Column)+" = ?", pkVal).Restore()
 	if err == nil {
 		rv.FieldByIndex(meta.DeletedAt.Index).SetZero()
 	}

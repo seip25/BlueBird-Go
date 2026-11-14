@@ -20,7 +20,7 @@
   {{ with .Page.Description }}<meta name="twitter:description" content="{{ . }}">{{ end }}
   {{ range .Page.Meta }}{{ if .Property }}<meta property="{{ .Property }}" content="{{ .Content }}">{{ else }}<meta name="{{ .Name }}" content="{{ .Content }}">{{ end }}{{ end }}
   {{ with .Page.Icon }}<link rel="icon" href="{{ . }}">{{ end }}
-  <script>try{var t=localStorage.getItem("bb-theme");if(t==="dark"||(!t&&matchMedia("(prefers-color-scheme: dark)").matches))document.documentElement.classList.add("dark")}catch(e){}</script>
+  <script>try{var d={{ json .Page.Theme }},t=localStorage.getItem("bb-theme");if(!t){t=d==="dark"||d==="light"?d:(matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light")}if(t==="dark"){document.documentElement.classList.add("dark");document.documentElement.setAttribute("data-theme","dark")}else{document.documentElement.classList.remove("dark");document.documentElement.setAttribute("data-theme","light")}}catch(e){}</script>
   {{ range .Page.Styles }}<link rel="stylesheet" href="{{ . }}" data-bb-head>{{ end }}
   {{ range .Page.Scripts }}<script src="{{ . }}" defer data-bb-head></script>{{ end }}
   {{ .Page.JSONLD }}

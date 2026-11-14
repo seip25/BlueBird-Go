@@ -21,25 +21,84 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/seip25/bluebird-go/auth"
 	"github.com/seip25/bluebird-go/config"
 )
 
 // Options configure Run.
 type Options struct {
-	Name     string // app name (folder of the data dir, window class)
-	DataDir  string // default os.UserConfigDir()/Name
-	Path     string // initial path (default "/")
-	Width    int    // window size (default 1280x820)
-	Height   int
-	Browser  string        // explicit browser executable (DESKTOP_BROWSER)
-	IdleExit time.Duration // exit after the last window closed (default 4s)
+	Name          string        // app name (folder of the data dir, window class)
+	DataDir       string        // default os.UserConfigDir()/Name
+	Path          string        // initial path (default "/")
+	Width         int           // window size (default 1280x820)
+	Height        int
+	Browser       string        // explicit browser executable (DESKTOP_BROWSER)
+	ListenAddr    string        // listen address (DESKTOP_ADDR, default "127.0.0.1:0"; e.g. "0.0.0.0:0" for LAN)
+	IdleExit      time.Duration // exit after the last window closed (default 4s)
+	NoIdleExit    bool          // keep running after windows close (also DESKTOP_NO_IDLE_EXIT or DESKTOP_IDLE_EXIT=0)
+	KeepAlive     func() bool   // optional runtime predicate checked before idle exit
+	Tray          bool          // show a system tray icon on Windows and keep running after closing the window (DESKTOP_TRAY)
+	TrayIcon      []byte        // optional PNG/ICO bytes for the system tray icon
+	TrayOpenLabel string        // tray menu label to reopen window (default "Abrir <Name>")
+	TrayExitLabel string        // tray menu label to exit (default "Salir")
 
 	// Register mounts the alive endpoint on the app (provided by bluebird).
 	Register func(path string, h http.Handler)
 	// Serve runs the app on the listener until ctx is cancelled.
 	Serve func(ctx context.Context, ln net.Listener) error
+}
+
+var (
+	runtimeKeepAlive atomic.Bool
+	activeMu         sync.Mutex
+	activeQuit       func()
+	activeTracker    *tracker
+	activeURL        string
+)
+
+// SetKeepAlive dynamically enables or disables preventing idle exit while running
+// (useful when the user toggles LAN/mobile QR access from settings).
+func SetKeepAlive(active bool) {
+	runtimeKeepAlive.Store(active)
+	if !active {
+		activeMu.Lock()
+		tr := activeTracker
+		activeMu.Unlock()
+		if tr != nil {
+			tr.scheduleIfEmpty()
+		}
+	}
+}
+
+// IsKeepAlive reports whether dynamic keep-alive is currently enabled.
+func IsKeepAlive() bool { return runtimeKeepAlive.Load() }
+
+// Quit requests shutdown of the active desktop Run loop, if any.
+func Quit() {
+	activeMu.Lock()
+	q := activeQuit
+	activeMu.Unlock()
+	if q != nil {
+		q()
+	}
+}
+
+// URL returns the base local URL of the running desktop instance ("" if not running).
+func URL() string {
+	activeMu.Lock()
+	u := activeURL
+	activeMu.Unlock()
+	return u
+}
+
+// AutoAuth returns a middleware that automatically authenticates direct loopback
+// requests when DESKTOP_MODE is enabled, while keeping normal session/OTP login
+// required for LAN or remote devices (such as mobile QR access).
+func AutoAuth(resolve func(*http.Request) (*auth.Identity, error), opts ...auth.LoopbackOptions) func(http.Handler) http.Handler {
+	return auth.LoopbackMiddleware(resolve, opts...)
 }
 
 // DataDir returns the data directory for an app name.
@@ -77,6 +136,9 @@ func Prepare(o *Options) error {
 		}
 		config.Set("APP_KEY", strings.TrimSpace(string(key)))
 	}
+	if config.Get("LOG_FILE") == "" {
+		_, _ = SetupLogging(o.DataDir)
+	}
 	return nil
 }
 
@@ -92,12 +154,22 @@ func Run(ctx context.Context, o Options) error {
 	if err := Prepare(&o); err != nil {
 		return err
 	}
+	defer CloseLog()
 	if o.Path == "" {
 		o.Path = "/"
 	}
 	if o.IdleExit <= 0 {
 		o.IdleExit = config.Duration("DESKTOP_IDLE_EXIT", 4*time.Second)
 	}
+	if o.IdleExit <= 0 {
+		o.IdleExit = 4 * time.Second
+	}
+	if o.ListenAddr == "" {
+		o.ListenAddr = config.Get("DESKTOP_ADDR", "127.0.0.1:0")
+	}
+	trayEnabled := o.Tray || config.Bool("DESKTOP_TRAY", false)
+	noIdle := o.NoIdleExit || config.Bool("DESKTOP_NO_IDLE_EXIT", false) || isIdleExitDisabledEnv() || trayEnabled
+
 	lockFile := filepath.Join(o.DataDir, "instance.json")
 	// Single instance: if another one is alive, just open a new window.
 	if data, err := os.ReadFile(lockFile); err == nil {
@@ -107,18 +179,42 @@ func Run(ctx context.Context, o Options) error {
 			return err
 		}
 	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	ln, err := net.Listen("tcp", o.ListenAddr)
 	if err != nil {
 		return err
 	}
-	base := "http://" + ln.Addr().String() + "/"
+	base := localBaseURL(ln.Addr().String())
+	config.Set("DESKTOP_URL", base)
 	info, _ := json.Marshal(lockInfo{PID: os.Getpid(), URL: base, Time: time.Now().Format(time.RFC3339)})
 	_ = os.WriteFile(lockFile, info, 0o644)
 	defer os.Remove(lockFile)
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	tracker := newTracker(o.IdleExit, cancel)
+
+	keepAliveFn := func() bool {
+		if noIdle || runtimeKeepAlive.Load() {
+			return true
+		}
+		if o.KeepAlive != nil && o.KeepAlive() {
+			return true
+		}
+		return false
+	}
+	tracker := newTracker(o.IdleExit, cancel, keepAliveFn)
+	activeMu.Lock()
+	activeQuit = cancel
+	activeTracker = tracker
+	activeURL = base
+	activeMu.Unlock()
+	defer func() {
+		activeMu.Lock()
+		activeQuit = nil
+		activeTracker = nil
+		activeURL = ""
+		activeMu.Unlock()
+	}()
+
 	if o.Register != nil {
 		o.Register("/_bb/desktop/alive", tracker)
 	}
@@ -137,11 +233,42 @@ func Run(ctx context.Context, o Options) error {
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
-	fmt.Printf("%s running at %s (data: %s)\n", o.Name, base, o.DataDir)
-	if _, err := Open(base+strings.TrimPrefix(o.Path, "/"), o); err != nil {
-		fmt.Println("Open this URL in your browser:", base)
+
+	openURL := base + strings.TrimPrefix(o.Path, "/")
+	if trayEnabled {
+		_, stopTray := startTray(ctx, o, func() {
+			_, _ = Open(openURL, o)
+		}, cancel)
+		defer stopTray()
+	}
+
+	_, _ = fmt.Fprintf(logSink, "%s running at %s (listen: %s, data: %s)\n", o.Name, base, ln.Addr().String(), o.DataDir)
+	if _, err := Open(openURL, o); err != nil {
+		_, _ = fmt.Fprintf(logSink, "Open this URL in your browser: %s\n", base)
 	}
 	return <-errc
+}
+
+func isIdleExitDisabledEnv() bool {
+	switch strings.ToLower(strings.TrimSpace(config.Get("DESKTOP_IDLE_EXIT"))) {
+	case "0", "off", "never", "false", "no":
+		return true
+	}
+	return false
+}
+
+func localBaseURL(addr string) string {
+	host, port, err := net.SplitHostPort(addr)
+	if err == nil {
+		if host == "" || host == "0.0.0.0" || host == "::" {
+			return "http://127.0.0.1:" + port + "/"
+		}
+		if strings.Contains(host, ":") {
+			return "http://[" + host + "]:" + port + "/"
+		}
+		return "http://" + host + ":" + port + "/"
+	}
+	return "http://" + addr + "/"
 }
 
 func healthy(base string) bool {
@@ -155,18 +282,50 @@ func healthy(base string) bool {
 }
 
 // tracker counts open windows (SSE connections from bluebird.js) and
-// cancels the app when none remains for idle.
+// cancels the app when none remains for idle (unless keepAlive returns true).
 type tracker struct {
-	mu      sync.Mutex
-	active  int
-	seen    bool
-	idle    time.Duration
-	timer   *time.Timer
-	onEmpty func()
+	mu        sync.Mutex
+	active    int
+	seen      bool
+	idle      time.Duration
+	timer     *time.Timer
+	onEmpty   func()
+	keepAlive func() bool
 }
 
-func newTracker(idle time.Duration, onEmpty func()) *tracker {
-	return &tracker{idle: idle, onEmpty: onEmpty}
+func newTracker(idle time.Duration, onEmpty func(), keepAlive ...func() bool) *tracker {
+	var ka func() bool
+	if len(keepAlive) > 0 {
+		ka = keepAlive[0]
+	}
+	return &tracker{idle: idle, onEmpty: onEmpty, keepAlive: ka}
+}
+
+func (t *tracker) keptAlive() bool {
+	return t.keepAlive != nil && t.keepAlive()
+}
+
+func (t *tracker) scheduleIfEmpty() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.armTimerLocked()
+}
+
+func (t *tracker) armTimerLocked() {
+	if t.active != 0 || !t.seen || t.keptAlive() {
+		return
+	}
+	if t.timer != nil {
+		t.timer.Stop()
+	}
+	t.timer = time.AfterFunc(t.idle, func() {
+		t.mu.Lock()
+		empty := t.active == 0 && !t.keptAlive()
+		t.mu.Unlock()
+		if empty && t.onEmpty != nil {
+			t.onEmpty()
+		}
+	})
 }
 
 func (t *tracker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -185,16 +344,7 @@ func (t *tracker) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer func() {
 		t.mu.Lock()
 		t.active--
-		if t.active == 0 && t.seen {
-			t.timer = time.AfterFunc(t.idle, func() {
-				t.mu.Lock()
-				empty := t.active == 0
-				t.mu.Unlock()
-				if empty {
-					t.onEmpty()
-				}
-			})
-		}
+		t.armTimerLocked()
 		t.mu.Unlock()
 	}()
 	fmt.Fprint(w, ": alive\n\n")

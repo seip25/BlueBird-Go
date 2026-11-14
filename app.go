@@ -33,12 +33,15 @@ import (
 	"github.com/seip25/bluebird-go/config"
 	"github.com/seip25/bluebird-go/csrf"
 	"github.com/seip25/bluebird-go/db"
+	"github.com/seip25/bluebird-go/desktop"
 	"github.com/seip25/bluebird-go/i18n"
 	"github.com/seip25/bluebird-go/middleware"
 	"github.com/seip25/bluebird-go/render"
 	"github.com/seip25/bluebird-go/seo"
 	"github.com/seip25/bluebird-go/upload"
 )
+
+var frameworkAssetOnce sync.Once
 
 // Version of the framework.
 const Version = "0.1.0"
@@ -76,6 +79,8 @@ type App struct {
 	ErrorHandler ErrorHandler
 	// Server is the http.Server used by Serve (set before Run to customize).
 	Server *http.Server
+	// DB is an optional scoped database attached to the App (used by TestApp / multi-instance setups).
+	DB *db.DB
 
 	commands   map[string]*Command
 	startHooks []func(context.Context) error
@@ -85,15 +90,25 @@ type App struct {
 	once       sync.Once
 	devReload  *render.DevReload
 	opts       options
+	csrfMu     sync.RWMutex
+	csrfExempt []string
 }
 
 type options struct {
-	fsys       fs.FS
-	noDefaults bool
-	logger     *slog.Logger
-	csrf       csrf.Options
-	dir        string
-	diskFS     bool
+	fsys             fs.FS
+	noDefaults       bool
+	logger           *slog.Logger
+	csrf             csrf.Options
+	csrfSkipPrefixes []string
+	desktop          desktop.Options
+	db               *db.DB
+	dir              string
+	diskFS           bool
+	configOverrides  map[string]string
+	cleanConfig      bool
+	skipConfigLoad   bool
+	noGlobalLogger   bool
+	noTestDB         bool
 }
 
 // Option configures New.
@@ -119,6 +134,62 @@ func WithLogger(l *slog.Logger) Option { return func(o *options) { o.logger = l 
 // WithCSRF configures the CSRF middleware (exempt paths, trusted origins).
 func WithCSRF(c csrf.Options) Option { return func(o *options) { o.csrf = c } }
 
+// WithCSRFExempt exempts URL path prefixes from CSRF verification (e.g. webhooks or API endpoints).
+func WithCSRFExempt(prefixes ...string) Option {
+	return func(o *options) { o.csrfSkipPrefixes = append(o.csrfSkipPrefixes, prefixes...) }
+}
+
+// WithDesktop sets default options for the `desktop` command.
+func WithDesktop(d desktop.Options) Option {
+	return func(o *options) { o.desktop = d }
+}
+
+// WithDB attaches a scoped *db.DB to the App so request handlers, templates,
+// Migrator() and /healthz use d instead of db.Default().
+func WithDB(d *db.DB) Option {
+	return func(o *options) { o.db = d }
+}
+
+// WithConfig applies runtime config overrides before initializing views/middlewares.
+func WithConfig(kv map[string]string) Option {
+	return func(o *options) {
+		if o.configOverrides == nil {
+			o.configOverrides = map[string]string{}
+		}
+		for k, v := range kv {
+			o.configOverrides[k] = v
+		}
+	}
+}
+
+// WithCleanConfig resets config and i18n globals before initializing the App (useful in tests).
+func WithCleanConfig() Option { return func(o *options) { o.cleanConfig = true } }
+
+// WithoutDB skips creating an automatic per-test SQLite file in NewTestApp.
+func WithoutDB() Option { return func(o *options) { o.noTestDB = true } }
+
+func withSkipConfigLoad() Option { return func(o *options) { o.skipConfigLoad = true } }
+func withNoGlobalLogger() Option { return func(o *options) { o.noGlobalLogger = true } }
+
+// SkipCSRF dynamically adds URL path prefixes to skip in the CSRF middleware.
+func (a *App) SkipCSRF(prefixes ...string) {
+	a.csrfMu.Lock()
+	a.csrfExempt = append(a.csrfExempt, prefixes...)
+	a.csrfMu.Unlock()
+}
+
+func (a *App) isCSRFExemptPath(p string) bool {
+	a.csrfMu.RLock()
+	defer a.csrfMu.RUnlock()
+	for _, prefix := range a.csrfExempt {
+		clean := strings.TrimSpace(strings.TrimSuffix(prefix, "*"))
+		if clean != "" && strings.HasPrefix(p, clean) {
+			return true
+		}
+	}
+	return false
+}
+
 // New creates an App: loads .env, configures logging, views, i18n and the
 // default middlewares.
 func New(opts ...Option) *App {
@@ -129,14 +200,33 @@ func New(opts ...Option) *App {
 	if o.dir == "" {
 		o.dir = "."
 	}
-	_ = config.Load(o.dir)
-	a := &App{mux: http.NewServeMux(), Dir: o.dir, Debug: config.IsDebug(), commands: map[string]*Command{}, opts: o}
+	if o.cleanConfig {
+		config.Reset()
+		i18n.Reset()
+	}
+	if !o.skipConfigLoad {
+		_ = config.Load(o.dir)
+	}
+	for k, v := range o.configOverrides {
+		config.Set(k, v)
+	}
+	a := &App{
+		mux:        http.NewServeMux(),
+		Dir:        o.dir,
+		Debug:      config.IsDebug(),
+		DB:         o.db,
+		commands:   map[string]*Command{},
+		opts:       o,
+		csrfExempt: append([]string{}, o.csrfSkipPrefixes...),
+	}
 	a.Router = &Router{app: a}
 	a.Logger = o.logger
 	if a.Logger == nil {
 		a.Logger = newLogger(a.Debug)
 	}
-	slog.SetDefault(a.Logger)
+	if !o.noGlobalLogger {
+		slog.SetDefault(a.Logger)
+	}
 
 	// Project files: disk in debug (live reload) or when no embed is given.
 	switch {
@@ -153,7 +243,9 @@ func New(opts ...Option) *App {
 		views, _ = fs.Sub(a.FS, "resources/views")
 	}
 	a.Views = render.New(render.Config{Sources: []fs.FS{views, assets.Views()}, Public: a.Public, Debug: a.Debug})
-	render.FrameworkAssetVersion = assets.Hash
+	frameworkAssetOnce.Do(func() {
+		render.FrameworkAssetVersion = assets.Hash
+	})
 	a.Views.SetGlobals(func(r *http.Request) map[string]any {
 		return map[string]any{
 			"User":      auth.Current(r),
@@ -174,11 +266,20 @@ func New(opts ...Option) *App {
 	}
 
 	if !o.noDefaults {
+		csrfOpts := o.csrf
+		userSkip := csrfOpts.Skip
+		csrfOpts.Exempt = append(append([]string{}, o.csrf.Exempt...), o.csrfSkipPrefixes...)
+		csrfOpts.Skip = func(r *http.Request) bool {
+			if userSkip != nil && userSkip(r) {
+				return true
+			}
+			return a.isCSRFExemptPath(r.URL.Path)
+		}
 		a.Use(middleware.RequestID, middleware.Logger(a.Logger), middleware.Secure())
 		if config.Bool("GZIP", true) {
 			a.Use(middleware.Gzip)
 		}
-		a.Use(middleware.BodyLimit(config.Int64("MAX_BODY_SIZE", 32<<20)), csrf.Middleware(o.csrf), auth.Middleware, i18n.Middleware)
+		a.Use(middleware.BodyLimit(config.Int64("MAX_BODY_SIZE", 32<<20)), csrf.Middleware(csrfOpts), auth.Middleware, i18n.Middleware)
 	}
 	a.registerInternal()
 	a.registerCommands()
@@ -198,7 +299,7 @@ func newLogger(debug bool) *slog.Logger {
 	if debug && config.Get("LOG_LEVEL") == "" {
 		level = slog.LevelDebug
 	}
-	out := os.Stdout
+	out := desktop.LogOutput()
 	if file := config.Get("LOG_FILE"); file != "" {
 		p := config.Path(file)
 		_ = os.MkdirAll(filepath.Dir(p), 0o755)
@@ -223,7 +324,13 @@ func (a *App) registerInternal() {
 	a.mux.Handle("GET /_bb/{file...}", http.StripPrefix("/_bb/", staticHandler(js, false)))
 	a.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		status, code := "ok", http.StatusOK
-		if db.IsOpen() {
+		if healthDB := a.DB; healthDB != nil {
+			ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+			defer cancel()
+			if err := healthDB.Ping(ctx); err != nil {
+				status, code = "db unavailable", http.StatusServiceUnavailable
+			}
+		} else if db.IsOpen() {
 			ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 			defer cancel()
 			if err := db.Default().Ping(ctx); err != nil {
@@ -322,6 +429,9 @@ func (a *App) Handler() http.Handler {
 					http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 				}
 			}()
+			if a.DB != nil && db.ContextDB(r.Context()) == nil {
+				r = r.WithContext(db.WithDB(r.Context(), a.DB))
+			}
 			inner.ServeHTTP(w, r)
 		})
 	})

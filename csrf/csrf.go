@@ -36,6 +36,14 @@ type Options struct {
 	Exempt []string
 	// TrustedOrigins allowed for cross-origin requests ("https://admin.example.com").
 	TrustedOrigins []string
+	// Skip optionally exempts a request dynamically when it returns true.
+	Skip func(*http.Request) bool
+}
+
+// SkipPrefixes returns Options that exempt any request whose URL path starts
+// with one of the given prefixes.
+func SkipPrefixes(prefixes ...string) Options {
+	return Options{Exempt: prefixes}
 }
 
 // Middleware returns the CSRF middleware.
@@ -44,14 +52,15 @@ func Middleware(opts ...Options) func(http.Handler) http.Handler {
 	if len(opts) > 0 {
 		o = opts[0]
 	}
-	exempt := append(o.Exempt, config.List("CSRF_EXEMPT")...)
+	exempt := append(append([]string{}, o.Exempt...), config.List("CSRF_EXEMPT")...)
 	cop := http.NewCrossOriginProtection()
-	for _, origin := range append(o.TrustedOrigins, config.List("CSRF_TRUSTED_ORIGINS")...) {
+	for _, origin := range append(append([]string{}, o.TrustedOrigins...), config.List("CSRF_TRUSTED_ORIGINS")...) {
 		_ = cop.AddTrustedOrigin(origin)
 	}
 	isExempt := func(path string) bool {
 		for _, p := range exempt {
-			if strings.HasPrefix(path, strings.TrimSuffix(p, "*")) {
+			p = strings.TrimSpace(strings.TrimSuffix(p, "*"))
+			if p != "" && strings.HasPrefix(path, p) {
 				return true
 			}
 		}
@@ -69,7 +78,7 @@ func Middleware(opts ...Options) func(http.Handler) http.Handler {
 			}
 			r = r.WithContext(context.WithValue(r.Context(), ctxKey{}, token))
 
-			if isSafe(r.Method) || isExempt(r.URL.Path) || hasBearer(r) {
+			if isSafe(r.Method) || isExempt(r.URL.Path) || hasBearer(r) || (o.Skip != nil && o.Skip(r)) {
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -105,10 +114,13 @@ func hasBearer(r *http.Request) bool {
 	if len(h) <= 7 || !strings.EqualFold(h[:7], "bearer ") {
 		return false
 	}
+	if strings.TrimSpace(h[7:]) == "" {
+		return false
+	}
 	// A browser never adds Authorization by itself, but a cookie-authenticated
-	// form could; only skip when there is no session cookie at all.
-	_, err := r.Cookie(config.Get("SESSION_COOKIE", "bb_session"))
-	return err != nil
+	// form could; only skip when there is no non-empty session cookie.
+	c, err := r.Cookie(config.Get("SESSION_COOKIE", "bb_session"))
+	return err != nil || c.Value == ""
 }
 
 func reject(w http.ResponseWriter, r *http.Request, msg string) {

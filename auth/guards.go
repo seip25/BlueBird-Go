@@ -2,6 +2,7 @@ package auth
 
 import (
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -100,4 +101,73 @@ func check(ok func(*Identity) bool) func(http.Handler) http.Handler {
 		})
 		return required(inner)
 	}
+}
+
+// LoopbackOptions configure LoopbackMiddleware.
+type LoopbackOptions struct {
+	// SkipIf skips auto-authentication for a request when it returns true.
+	SkipIf func(*http.Request) bool
+	// AllowInProduction permits loopback auto-authentication in production mode
+	// even when DESKTOP_MODE is false (default false).
+	AllowInProduction bool
+	// AllowProxied permits auto-authentication when forwarding headers are present
+	// (default false so reverse proxies on localhost cannot auto-login external users).
+	AllowProxied bool
+}
+
+// LoopbackMiddleware authenticates unauthenticated requests coming directly from
+// loopback addresses (127.0.0.1 / ::1) using resolve. Existing authenticated sessions
+// are preserved untouched, proxied requests are ignored by default, and production
+// web mode disables auto-authentication unless DESKTOP_MODE or AllowInProduction is set.
+func LoopbackMiddleware(resolve func(*http.Request) (*Identity, error), opts ...LoopbackOptions) func(http.Handler) http.Handler {
+	var o LoopbackOptions
+	if len(opts) > 0 {
+		o = opts[0]
+	}
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if resolve == nil || Current(r) != nil {
+				next.ServeHTTP(w, r)
+				return
+			}
+			if !config.IsDesktop() && config.IsProduction() && !o.AllowInProduction {
+				next.ServeHTTP(w, r)
+				return
+			}
+			if o.SkipIf != nil && o.SkipIf(r) {
+				next.ServeHTTP(w, r)
+				return
+			}
+			if !o.AllowProxied && hasProxyHeaders(r) {
+				next.ServeHTTP(w, r)
+				return
+			}
+			if !isLoopbackRemote(r.RemoteAddr) {
+				next.ServeHTTP(w, r)
+				return
+			}
+			if id, err := resolve(r); err == nil && id != nil {
+				r = r.WithContext(WithIdentity(r.Context(), id))
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+func hasProxyHeaders(r *http.Request) bool {
+	return r.Header.Get("X-Forwarded-For") != "" ||
+		r.Header.Get("X-Real-IP") != "" ||
+		r.Header.Get("Forwarded") != ""
+}
+
+func isLoopbackRemote(remoteAddr string) bool {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(remoteAddr))
+	if err != nil {
+		host = strings.Trim(strings.TrimSpace(remoteAddr), "[]")
+	}
+	if i := strings.IndexByte(host, '%'); i >= 0 {
+		host = host[:i]
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }

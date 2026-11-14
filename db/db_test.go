@@ -1,0 +1,68 @@
+package db
+
+import (
+	"context"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestBackupToWALAtomic(t *testing.T) {
+	dir := t.TempDir()
+	mainPath := filepath.Join(dir, "main.db")
+	d, err := Open(Config{Type: SQLite, File: mainPath, JournalMode: "WAL"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+
+	ctx := context.Background()
+	if _, err := d.Exec(ctx, `CREATE TABLE notes (id INTEGER PRIMARY KEY, body TEXT)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.Exec(ctx, `INSERT INTO notes (body) VALUES (?)`, "uncheckpointed-wal-row"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Refuse BackupTo inside an active transaction.
+	err = d.Tx(ctx, func(txCtx context.Context) error {
+		return d.BackupTo(txCtx, filepath.Join(dir, "inside-tx.db"))
+	})
+	if err == nil || !strings.Contains(err.Error(), "transaction") {
+		t.Fatalf("expected active-tx error, got %v", err)
+	}
+
+	// Refuse empty destination path.
+	if err := d.BackupTo(ctx, "   "); err == nil {
+		t.Fatal("expected error for empty backup path")
+	}
+
+	// Run BackupTo while d remains open in WAL mode.
+	dest := filepath.Join(dir, "backups", "snap.db")
+	if err := d.BackupTo(ctx, dest); err != nil {
+		t.Fatalf("BackupTo failed: %v", err)
+	}
+
+	// Add a second row and verify BackupTo overwrites existing dest atomically.
+	if _, err := d.Exec(ctx, `INSERT INTO notes (body) VALUES (?)`, "second-row"); err != nil {
+		t.Fatal(err)
+	}
+	if err := Backup(WithDB(ctx, d), dest); err != nil {
+		t.Fatalf("Backup overwrite via WithDB failed: %v", err)
+	}
+
+	// Open backup independently and verify both rows exist with no -wal sidecar needed.
+	bak, err := Open(Config{Type: SQLite, File: dest})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bak.Close()
+
+	var count int
+	if err := bak.Value(ctx, &count, `SELECT COUNT(*) FROM notes`); err != nil {
+		t.Fatal(err)
+	}
+	if count != 2 {
+		t.Fatalf("backup row count = %d, want 2", count)
+	}
+}

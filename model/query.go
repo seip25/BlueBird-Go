@@ -43,7 +43,7 @@ func Query[T any](ctx context.Context) *Q[T] {
 	q := &Q[T]{ctx: ctx}
 	q.meta, q.err = MetaOf(new(T))
 	if q.err == nil {
-		q.db = dbFor(q.meta)
+		q.db = dbFor(ctx, q.meta)
 	}
 	return q
 }

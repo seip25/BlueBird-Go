@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="{{ .Page.Lang }}">
+<html lang="{{ .Page.Lang }}"{{ if eq .Page.Theme "dark" }} class="dark" data-theme="dark"{{ else if eq .Page.Theme "light" }} data-theme="light"{{ end }}>
 <head>
   {{ template "bluebird/meta" . }}
   {{ tailwind }}

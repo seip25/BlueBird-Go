@@ -111,6 +111,49 @@ func Unset(key string) {
 	mu.Unlock()
 }
 
+// Reset clears all loaded .env values and runtime overrides (useful in tests).
+func Reset() {
+	mu.Lock()
+	values = map[string]string{}
+	over = map[string]string{}
+	mu.Unlock()
+}
+
+// State holds a snapshot of loaded .env values and runtime overrides.
+type State struct {
+	values map[string]string
+	over   map[string]string
+}
+
+// Snapshot captures the current config state so it can be restored later.
+func Snapshot() State {
+	mu.RLock()
+	defer mu.RUnlock()
+	v := make(map[string]string, len(values))
+	for k, val := range values {
+		v[k] = val
+	}
+	o := make(map[string]string, len(over))
+	for k, val := range over {
+		o[k] = val
+	}
+	return State{values: v, over: o}
+}
+
+// Restore replaces loaded .env values and runtime overrides with a saved snapshot.
+func Restore(s State) {
+	mu.Lock()
+	values = make(map[string]string, len(s.values))
+	for k, val := range s.values {
+		values[k] = val
+	}
+	over = make(map[string]string, len(s.over))
+	for k, val := range s.over {
+		over[k] = val
+	}
+	mu.Unlock()
+}
+
 // Must returns the value of key or panics with a clear message.
 func Must(key string) string {
 	v := Get(key)

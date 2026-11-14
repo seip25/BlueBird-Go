@@ -39,12 +39,14 @@ var (
 		"application/vnd.openxmlformats-officedocument.wordprocessingml.document",
 		"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/msword", "application/vnd.ms-excel"}
 	Media = []string{"audio/mpeg", "audio/wav", "audio/ogg", "video/mp4", "video/webm"}
+	XML   = []string{"text/xml", "application/xml"}
 )
 
 var extensions = map[string]string{
 	"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif", "image/avif": ".avif",
 	"image/bmp": ".bmp", "image/x-icon": ".ico", "application/pdf": ".pdf", "text/plain": ".txt", "text/csv": ".csv",
-	"application/zip": ".zip", "application/json": ".json", "audio/mpeg": ".mp3", "audio/wav": ".wav", "audio/wave": ".wav",
+	"application/zip": ".zip", "application/json": ".json", "text/xml": ".xml", "application/xml": ".xml",
+	"audio/mpeg": ".mp3", "audio/wav": ".wav", "audio/wave": ".wav",
 	"audio/ogg": ".ogg", "video/mp4": ".mp4", "video/webm": ".webm", "application/msword": ".doc", "application/vnd.ms-excel": ".xls",
 	"application/vnd.openxmlformats-officedocument.wordprocessingml.document":   ".docx",
 	"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet":         ".xlsx",
@@ -54,8 +56,13 @@ var extensions = map[string]string{
 
 var dangerous = map[string]bool{
 	"text/html": true, "image/svg+xml": true, "application/javascript": true, "text/javascript": true,
-	"application/xhtml+xml": true, "application/x-httpd-php": true, "application/x-sh": true, "text/xml": true,
-	"application/xml": true, "application/x-msdownload": true,
+	"application/xhtml+xml": true, "application/x-httpd-php": true, "application/x-sh": true,
+	"application/x-msdownload": true,
+}
+
+var xmlTypes = map[string]bool{
+	"text/xml":        true,
+	"application/xml": true,
 }
 
 // generic sniff results that may be refined with the declared type.
@@ -67,8 +74,9 @@ var folderRe = regexp.MustCompile(`^[a-z0-9_-]+(/[a-z0-9_-]+)*$`)
 type Options struct {
 	Folder           string   // subfolder inside the upload root ([a-z0-9_-], "/" allowed)
 	MaxSize          int64    // bytes (default UPLOAD_MAX_SIZE or 10 MB)
-	Types            []string // allowed MIME types (default Images + Documents)
+	Types            []string // allowed MIME types (default Images + Documents, plus XML if AllowXML is true)
 	AllowDangerous   bool     // allow HTML/SVG/JS (served as attachments)
+	AllowXML         bool     // allow XML data files without enabling HTML/SVG/JS (served as attachments)
 	KeepOriginalName bool     // use a slug of the original name + random suffix
 }
 
@@ -136,19 +144,41 @@ func SaveReader(r io.Reader, original, declared string, o Options) (*File, error
 		return nil, ErrEmpty
 	}
 	sniffed, _, _ := strings.Cut(http.DetectContentType(head), ";")
+	if sniffed == "text/plain" || sniffed == "application/octet-stream" {
+		if trimmed := bytes.TrimPrefix(head, []byte("\xEF\xBB\xBF")); len(trimmed) < len(head) {
+			if s2, _, _ := strings.Cut(http.DetectContentType(trimmed), ";"); xmlTypes[s2] {
+				sniffed = s2
+			}
+		}
+	}
 	mt := sniffed
 	declared, _, _ = mime.ParseMediaType(declared)
+	if dangerous[declared] && !o.AllowDangerous {
+		return nil, ErrType
+	}
+	if xmlTypes[declared] && !looksLikeXMLContent(head) && !o.AllowDangerous {
+		return nil, ErrType
+	}
 	if generic[sniffed] && declared != "" && !dangerous[declared] {
 		mt = declared
 	}
-	if looksLikeMarkup(head) && !o.AllowDangerous {
+	if looksLikeDangerousMarkup(head) && !o.AllowDangerous {
+		return nil, ErrType
+	}
+	if looksLikeXMLDecl(head) && !o.AllowXML && !o.AllowDangerous {
 		return nil, ErrType
 	}
 	types := o.Types
 	if len(types) == 0 {
 		types = append(append([]string{}, Images...), Documents...)
+		if o.AllowXML {
+			types = append(types, XML...)
+		}
 	}
 	if dangerous[mt] && !o.AllowDangerous {
+		return nil, ErrType
+	}
+	if xmlTypes[mt] && !o.AllowXML && !o.AllowDangerous {
 		return nil, ErrType
 	}
 	if !allowed(types, mt) {
@@ -261,14 +291,24 @@ func allowed(types []string, mt string) bool {
 	return false
 }
 
-func looksLikeMarkup(head []byte) bool {
-	s := strings.ToLower(string(bytes.TrimSpace(head)))
-	for _, p := range []string{"<!doctype html", "<html", "<script", "<svg", "<?xml", "<?php", "<iframe"} {
+func looksLikeDangerousMarkup(head []byte) bool {
+	s := strings.ToLower(string(bytes.TrimSpace(bytes.TrimPrefix(head, []byte("\xEF\xBB\xBF")))))
+	for _, p := range []string{"<!doctype html", "<html", "<script", "<svg", "<?php", "<iframe"} {
 		if strings.Contains(s, p) {
 			return true
 		}
 	}
 	return false
+}
+
+func looksLikeXMLDecl(head []byte) bool {
+	s := strings.ToLower(string(bytes.TrimSpace(bytes.TrimPrefix(head, []byte("\xEF\xBB\xBF")))))
+	return strings.Contains(s, "<?xml")
+}
+
+func looksLikeXMLContent(head []byte) bool {
+	s := bytes.TrimSpace(bytes.TrimPrefix(head, []byte("\xEF\xBB\xBF")))
+	return bytes.HasPrefix(s, []byte("<"))
 }
 
 func randomName() string {

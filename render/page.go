@@ -33,6 +33,7 @@ type Page struct {
 	Lang        string
 	Icon        string
 	ThemeColor  string
+	Theme       string
 	Meta        []Meta
 	JSONLD      template.HTML
 	Styles      []string
@@ -129,6 +130,10 @@ func Status(code int) Option { return func(p *Page) { p.Status = code } }
 // ThemeColor sets <meta name="theme-color">.
 func ThemeColor(c string) Option { return func(p *Page) { p.ThemeColor = c } }
 
+// Theme sets the default initial theme ("dark", "light", or "system")
+// used before localStorage overrides it (default APP_THEME or "system").
+func Theme(t string) Option { return func(p *Page) { p.Theme = t } }
+
 // Icon sets the favicon (default favicon.ico / favicon.svg if present).
 func Icon(path string) Option { return func(p *Page) { p.Icon = path } }
 
@@ -196,6 +201,17 @@ func (p *Page) finalize(view View, e *Engine) {
 	}
 	if p.Icon == "" {
 		p.Icon = config.Get("APP_ICON", "favicon.ico")
+	}
+	if p.Theme == "" {
+		p.Theme = config.Get("APP_THEME", "system")
+	}
+	switch strings.ToLower(strings.TrimSpace(p.Theme)) {
+	case "dark":
+		p.Theme = "dark"
+	case "light":
+		p.Theme = "light"
+	default:
+		p.Theme = "system"
 	}
 	if p.Icon != "" {
 		p.Icon = e.AssetURL(p.Icon)

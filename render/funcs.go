@@ -4,11 +4,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"html/template"
+	"math"
 	"reflect"
+	"strconv"
 	"strings"
 	"time"
 	_ "time/tzdata" // timezones work on any OS (Windows desktop builds)
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/seip25/bluebird-go/config"
 )
@@ -95,8 +98,19 @@ func (e *Engine) funcs() template.FuncMap {
 		"nl2br": func(s string) template.HTML {
 			return template.HTML(strings.ReplaceAll(template.HTMLEscapeString(s), "\n", "<br>"))
 		},
-		"date": formatDate,
-		"now":  time.Now,
+		"date":        formatDate,
+		"formatNum":   formatNum,
+		"formatMoney": formatMoney,
+		"int":         func(v any) int { return int(toI(v)) },
+		"int64":       toI,
+		"float":       toF,
+		"numEq":       func(a, b any) bool { c, ok := cmpNum(a, b); return ok && c == 0 },
+		"numNe":       func(a, b any) bool { c, ok := cmpNum(a, b); return ok && c != 0 },
+		"numLt":       func(a, b any) bool { c, ok := cmpNum(a, b); return ok && c < 0 },
+		"numLe":       func(a, b any) bool { c, ok := cmpNum(a, b); return ok && c <= 0 },
+		"numGt":       func(a, b any) bool { c, ok := cmpNum(a, b); return ok && c > 0 },
+		"numGe":       func(a, b any) bool { c, ok := cmpNum(a, b); return ok && c >= 0 },
+		"now":         time.Now,
 		"initials": func(s string) string {
 			var b strings.Builder
 			for _, w := range strings.Fields(s) {
@@ -182,20 +196,213 @@ func dict(values ...any) (map[string]any, error) {
 }
 
 func toI(v any) int64 {
-	rv := reflect.ValueOf(v)
-	switch rv.Kind() {
-	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-		return rv.Int()
-	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-		return int64(rv.Uint())
-	case reflect.Float32, reflect.Float64:
-		return int64(rv.Float())
-	case reflect.String:
-		var n int64
-		fmt.Sscan(rv.String(), &n)
-		return n
+	if _, i, isInt, ok := extractNum(v); ok {
+		if isInt {
+			return i
+		}
+		f, _, _, _ := extractNum(v)
+		return int64(f)
 	}
 	return 0
+}
+
+func toF(v any) float64 {
+	if f, i, isInt, ok := extractNum(v); ok {
+		if isInt {
+			return float64(i)
+		}
+		return f
+	}
+	return 0
+}
+
+func extractNum(v any) (f float64, i int64, isInt bool, ok bool) {
+	if v == nil {
+		return 0, 0, false, false
+	}
+	rv := reflect.ValueOf(v)
+	for rv.Kind() == reflect.Pointer {
+		if rv.IsNil() {
+			return 0, 0, false, false
+		}
+		rv = rv.Elem()
+	}
+	switch rv.Kind() {
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		n := rv.Int()
+		return float64(n), n, true, true
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		u := rv.Uint()
+		return float64(u), int64(u), u <= math.MaxInt64, true
+	case reflect.Float32, reflect.Float64:
+		return rv.Float(), 0, false, true
+	case reflect.String:
+		s := strings.TrimSpace(rv.String())
+		if s == "" {
+			return 0, 0, false, false
+		}
+		if n, err := strconv.ParseInt(s, 10, 64); err == nil {
+			return float64(n), n, true, true
+		}
+		norm := s
+		if strings.Count(norm, ",") == 1 && !strings.Contains(norm, ".") {
+			norm = strings.Replace(norm, ",", ".", 1)
+		}
+		if fl, err := strconv.ParseFloat(norm, 64); err == nil {
+			return fl, 0, false, true
+		}
+	}
+	return 0, 0, false, false
+}
+
+func cmpNum(a, b any) (int, bool) {
+	af, ai, aInt, aOk := extractNum(a)
+	bf, bi, bInt, bOk := extractNum(b)
+	if !aOk || !bOk {
+		return 0, false
+	}
+	if aInt && bInt {
+		switch {
+		case ai < bi:
+			return -1, true
+		case ai > bi:
+			return 1, true
+		default:
+			return 0, true
+		}
+	}
+	if math.IsNaN(af) || math.IsNaN(bf) {
+		return 0, false
+	}
+	switch {
+	case af < bf:
+		return -1, true
+	case af > bf:
+		return 1, true
+	default:
+		return 0, true
+	}
+}
+
+func numberSeparators() (thousand, decimal string) {
+	switch strings.ToLower(strings.TrimSpace(config.Get("NUMBER_FORMAT"))) {
+	case "us", "en":
+		return ",", "."
+	default:
+		return ".", ","
+	}
+}
+
+// formatNum formats integers or decimals using local separators (default "1.234,56").
+// An optional precision sets decimal digits (default 0 for ints, 2 for floats).
+func formatNum(v any, decimals ...int) string {
+	f, i, isInt, ok := extractNum(v)
+	if !ok {
+		return ""
+	}
+	prec := 2
+	if len(decimals) > 0 {
+		prec = max(0, decimals[0])
+	} else if isInt {
+		prec = 0
+	}
+	neg, formatted := formatAbsNum(f, i, isInt, prec)
+	if formatted == "" {
+		return ""
+	}
+	if neg {
+		return "-" + formatted
+	}
+	return formatted
+}
+
+// formatMoney formats v as currency using APP_CURRENCY (default "$") and local
+// separators ("$1.234,56" or "-$1.234,56"). Optional arg overrides the symbol.
+func formatMoney(v any, currency ...string) string {
+	f, i, isInt, ok := extractNum(v)
+	if !ok {
+		return ""
+	}
+	neg, formatted := formatAbsNum(f, i, isInt, 2)
+	if formatted == "" {
+		return ""
+	}
+	sym := config.Get("APP_CURRENCY", "$")
+	if len(currency) > 0 {
+		sym = currency[0]
+	}
+	if sym != "" {
+		if r, _ := utf8.DecodeLastRuneInString(sym); unicode.IsLetter(r) {
+			sym += " "
+		}
+	}
+	if neg {
+		return "-" + sym + formatted
+	}
+	return sym + formatted
+}
+
+func formatAbsNum(f float64, i int64, isInt bool, prec int) (neg bool, out string) {
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		return false, ""
+	}
+	thousand, decimal := numberSeparators()
+	var intPart, fracPart string
+	if isInt && prec == 0 {
+		var u uint64
+		if i < 0 {
+			neg = true
+			u = uint64(-i)
+		} else {
+			u = uint64(i)
+		}
+		intPart = strconv.FormatUint(u, 10)
+	} else {
+		val := f
+		if isInt {
+			val = float64(i)
+		}
+		neg = val < 0
+		s := strconv.FormatFloat(math.Abs(val), 'f', prec, 64)
+		intPart, fracPart, _ = strings.Cut(s, ".")
+		if isAllZero(intPart) && isAllZero(fracPart) {
+			neg = false
+		}
+	}
+	grouped := insertThousands(intPart, thousand)
+	if fracPart != "" {
+		return neg, grouped + decimal + fracPart
+	}
+	return neg, grouped
+}
+
+func isAllZero(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] != '0' {
+			return false
+		}
+	}
+	return true
+}
+
+func insertThousands(digits, sep string) string {
+	n := len(digits)
+	if n <= 3 || sep == "" {
+		return digits
+	}
+	var b strings.Builder
+	b.Grow(n + (n-1)/3*len(sep))
+	rem := n % 3
+	if rem > 0 {
+		b.WriteString(digits[:rem])
+	}
+	for i := rem; i < n; i += 3 {
+		if b.Len() > 0 {
+			b.WriteString(sep)
+		}
+		b.WriteString(digits[i : i+3])
+	}
+	return b.String()
 }
 
 func titleCase(s string) string {

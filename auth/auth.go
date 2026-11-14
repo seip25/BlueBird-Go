@@ -176,8 +176,15 @@ func newSessionID() string {
 
 // Options for Login.
 type Options struct {
-	TTL        time.Duration // default SESSION_TTL or 7 days
-	CookieName string        // default SESSION_COOKIE or "bb_session"
+	TTL         time.Duration // default SESSION_TTL or 7 days
+	CookieName  string        // default SESSION_COOKIE or "bb_session"
+	SessionOnly bool          // omit MaxAge/Expires so the browser deletes the cookie on exit
+}
+
+// WithRemember returns Options configuring cookie persistence.
+// When remember is false, a browser-session cookie (SessionOnly) is issued.
+func WithRemember(remember bool) Options {
+	return Options{SessionOnly: !remember}
 }
 
 // CookieName returns the session cookie name.
@@ -210,10 +217,19 @@ func Login(w http.ResponseWriter, id Identity, opts ...Options) (string, error) 
 	if name == "" {
 		name = CookieName()
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name: name, Value: token, Path: "/", MaxAge: int(d.Seconds()), Expires: now.Add(d),
-		HttpOnly: true, Secure: config.SecureCookies(), SameSite: http.SameSiteLaxMode,
-	})
+	ck := &http.Cookie{
+		Name:     name,
+		Value:    token,
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   config.SecureCookies(),
+		SameSite: http.SameSiteLaxMode,
+	}
+	if !o.SessionOnly {
+		ck.MaxAge = int(d.Seconds())
+		ck.Expires = now.Add(d)
+	}
+	http.SetCookie(w, ck)
 	return token, nil
 }
 
@@ -307,6 +323,10 @@ func fromRequest(r *http.Request) *Identity {
 // Middleware makes the identity available (lazily decoded once per request).
 func Middleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if existing, ok := r.Context().Value(ctxKey{}).(*ctxValue); ok && existing != nil {
+			next.ServeHTTP(w, r)
+			return
+		}
 		v := &ctxValue{r: r}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), ctxKey{}, v)))
 	})

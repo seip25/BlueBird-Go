@@ -88,3 +88,120 @@ func TestGuards(t *testing.T) {
 		t.Fatalf("role 403: %d", rec.Code)
 	}
 }
+
+func TestSessionOnlyAndWithRemember(t *testing.T) {
+	setup(t)
+
+	// WithRemember(false) issues a browser-session cookie (no Max-Age or Expires).
+	rec := httptest.NewRecorder()
+	tok, err := Login(rec, Identity{ID: 7, Email: "tmp@b.c"}, WithRemember(false))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ck := rec.Result().Cookies()[0]
+	if ck.MaxAge != 0 || !ck.Expires.IsZero() {
+		t.Fatalf("SessionOnly cookie should omit MaxAge and Expires, got MaxAge=%d Expires=%v", ck.MaxAge, ck.Expires)
+	}
+	// Token itself is still valid and carries TTL expiration server-side.
+	id, err := Parse(tok)
+	if err != nil || id.ID != 7 || id.Expires().Before(time.Now()) {
+		t.Fatalf("parsed SessionOnly identity invalid: %+v %v", id, err)
+	}
+
+	// WithRemember(true) persists cookie with MaxAge > 0.
+	rec2 := httptest.NewRecorder()
+	if _, err := Login(rec2, Identity{ID: 7}, WithRemember(true)); err != nil {
+		t.Fatal(err)
+	}
+	ck2 := rec2.Result().Cookies()[0]
+	if ck2.MaxAge <= 0 || ck2.Expires.IsZero() {
+		t.Fatalf("Remember(true) should set MaxAge and Expires, got MaxAge=%d Expires=%v", ck2.MaxAge, ck2.Expires)
+	}
+}
+
+func TestLoopbackMiddlewareAndMiddlewarePreserve(t *testing.T) {
+	setup(t)
+	t.Setenv("APP_ENV", "production")
+	t.Setenv("APP_DEBUG", "false")
+	t.Setenv("DESKTOP_MODE", "true")
+
+	resolve := func(r *http.Request) (*Identity, error) {
+		return &Identity{ID: 42, Name: "DesktopOwner", Role: "admin"}, nil
+	}
+
+	var got *Identity
+	checkHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = Current(r)
+		w.WriteHeader(http.StatusOK)
+	})
+
+	// Run Middleware inside LoopbackMiddleware AND LoopbackMiddleware inside Middleware.
+	h := Middleware(LoopbackMiddleware(resolve)(checkHandler))
+	hBefore := LoopbackMiddleware(resolve)(Middleware(checkHandler))
+
+	// Direct IPv4 loopback in DESKTOP_MODE authenticates automatically.
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.RemoteAddr = "127.0.0.1:54321"
+	got = nil
+	h.ServeHTTP(httptest.NewRecorder(), req)
+	if got == nil || got.ID != 42 {
+		t.Fatalf("expected loopback identity 42, got %+v", got)
+	}
+
+	// Ordering before Middleware also preserves identity.
+	got = nil
+	hBefore.ServeHTTP(httptest.NewRecorder(), req)
+	if got == nil || got.ID != 42 {
+		t.Fatalf("expected loopback identity 42 before Middleware, got %+v", got)
+	}
+
+	// IPv6 loopback [::1]:port works too.
+	req6 := httptest.NewRequest(http.MethodGet, "/", nil)
+	req6.RemoteAddr = "[::1]:12345"
+	got = nil
+	h.ServeHTTP(httptest.NewRecorder(), req6)
+	if got == nil || got.ID != 42 {
+		t.Fatalf("expected ::1 loopback identity 42, got %+v", got)
+	}
+
+	// Proxy headers block loopback auto-auth by default.
+	reqProxied := httptest.NewRequest(http.MethodGet, "/", nil)
+	reqProxied.RemoteAddr = "127.0.0.1:1234"
+	reqProxied.Header.Set("X-Forwarded-For", "203.0.113.5")
+	got = nil
+	h.ServeHTTP(httptest.NewRecorder(), reqProxied)
+	if got != nil {
+		t.Fatalf("proxied loopback request must not auto-auth, got %+v", got)
+	}
+
+	// Non-loopback LAN client (e.g. mobile QR access) must not auto-auth.
+	reqLAN := httptest.NewRequest(http.MethodGet, "/", nil)
+	reqLAN.RemoteAddr = "192.168.1.25:5555"
+	got = nil
+	h.ServeHTTP(httptest.NewRecorder(), reqLAN)
+	if got != nil {
+		t.Fatalf("LAN client must not auto-auth, got %+v", got)
+	}
+
+	// Existing session identity is preserved rather than overwritten.
+	tok, err := IssueToken(Identity{ID: 99, Role: "cashier"}, time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reqExisting := httptest.NewRequest(http.MethodGet, "/", nil)
+	reqExisting.RemoteAddr = "127.0.0.1:54321"
+	reqExisting.Header.Set("Authorization", "Bearer "+tok)
+	got = nil
+	h.ServeHTTP(httptest.NewRecorder(), reqExisting)
+	if got == nil || got.ID != 99 {
+		t.Fatalf("expected existing session 99 preserved, got %+v", got)
+	}
+
+	// Non-desktop production refuses loopback auto-auth by default.
+	t.Setenv("DESKTOP_MODE", "false")
+	got = nil
+	h.ServeHTTP(httptest.NewRecorder(), req)
+	if got != nil {
+		t.Fatalf("production non-desktop must not auto-auth by default, got %+v", got)
+	}
+}

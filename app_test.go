@@ -18,7 +18,9 @@ import (
 	"github.com/coder/websocket"
 	bluebird "github.com/seip25/bluebird-go"
 	"github.com/seip25/bluebird-go/auth"
+	"github.com/seip25/bluebird-go/csrf"
 	"github.com/seip25/bluebird-go/db"
+	"github.com/seip25/bluebird-go/middleware"
 	"github.com/seip25/bluebird-go/render"
 	"github.com/seip25/bluebird-go/seo"
 	"github.com/seip25/bluebird-go/ws"
@@ -328,5 +330,224 @@ func TestWebSocket(t *testing.T) {
 	_ = conn.Write(ctx, websocket.MessageText, []byte(`{"type":"ping"}`))
 	if m := read(); m["type"] != "pong" {
 		t.Fatalf("pong: %v", m)
+	}
+}
+
+func TestRawBodyBindMapAttachmentAndCSRFExempt(t *testing.T) {
+	ta := bluebird.NewTestApp(t,
+		bluebird.WithCSRFExempt("/api/webhooks", "/api/nube/"),
+	)
+	ta.SkipCSRF("/dynamic-hook/")
+
+	// Webhook verifies HMAC on RawBody() and then decodes JSON into map.
+	ta.Post("/api/webhooks/mp", func(c *bluebird.Ctx) error {
+		raw, err := c.RawBody()
+		if err != nil {
+			return err
+		}
+		// Calling RawBody twice returns cached bytes cleanly and keeps BindMap working.
+		raw2, err := c.RawBody()
+		if err != nil {
+			return err
+		}
+		var m map[string]any
+		if err := c.BindMap(&m); err != nil {
+			return err
+		}
+		return c.JSON(bluebird.M{"len": len(raw), "same": string(raw) == string(raw2), "action": m["action"]})
+	})
+
+	ta.Post("/api/nube/sync", func(c *bluebird.Ctx) error {
+		return c.JSON(bluebird.M{"ok": true})
+	})
+	ta.Post("/dynamic-hook/paypal", func(c *bluebird.Ctx) error {
+		return c.JSON(bluebird.M{"ok": true})
+	})
+
+	// Form/JSON flexible config endpoint using Bind(&m).
+	ta.Post("/api/configuracion", func(c *bluebird.Ctx) error {
+		var m map[string]any
+		if err := c.Bind(&m); err != nil {
+			return err
+		}
+		return c.JSON(m)
+	})
+
+	// Query binding into map.
+	ta.Get("/api/query-map", func(c *bluebird.Ctx) error {
+		var m map[string]string
+		if err := c.Decode(&m); err != nil {
+			return err
+		}
+		return c.JSON(m)
+	})
+
+	// In-memory attachment download.
+	ta.Get("/download", func(c *bluebird.Ctx) error {
+		return c.AttachmentBytes("recibo \"01\".pdf\r\n", "application/pdf", []byte("%PDF-1.7 test"))
+	})
+
+	// Route wrapped with tiny body limit to verify RawBody enforces BodyLimit (413).
+	ta.Post("/small-raw", func(c *bluebird.Ctx) error {
+		_, err := c.RawBody()
+		return err
+	}, middleware.BodyLimit(5))
+
+	// Exempt webhooks & SkipCSRF work without CSRF token.
+	for _, p := range []string{"/api/webhooks/mp", "/api/nube/sync", "/dynamic-hook/paypal"} {
+		res := ta.CallJSON(http.MethodPost, p, map[string]any{"action": "payment.created"})
+		if res.Code != http.StatusOK {
+			t.Fatalf("POST %s: got %d (%s), want 200", p, res.Code, res.String())
+		}
+		if p == "/api/webhooks/mp" {
+			var out map[string]any
+			if err := res.JSON(&out); err != nil {
+				t.Fatal(err)
+			}
+			if out["same"] != true || out["action"] != "payment.created" {
+				t.Fatalf("unexpected webhook output: %v", out)
+			}
+		}
+	}
+
+	// Non-exempt POST without CSRF token still gets 403.
+	if res := ta.CallJSON(http.MethodPost, "/api/configuracion", map[string]any{"moneda": "UYU"}); res.Code != http.StatusForbidden {
+		t.Fatalf("non-exempt POST without CSRF got %d, want 403", res.Code)
+	}
+
+	// Urlencoded form into Bind(&m) skips _csrf automatically.
+	formReq := ta.NewRequest(http.MethodPost, "/api/configuracion",
+		strings.NewReader("moneda=UYU&tema=dark&_csrf=should-not-leak"),
+		"Content-Type", "application/x-www-form-urlencoded",
+		"Accept", "application/json",
+	)
+	ta.AttachCSRF(formReq)
+	formRes := ta.Do(formReq)
+	if formRes.Code != http.StatusOK {
+		t.Fatalf("form BindMap: got %d %s", formRes.Code, formRes.String())
+	}
+	var cfgOut map[string]any
+	if err := formRes.JSON(&cfgOut); err != nil {
+		t.Fatal(err)
+	}
+	if cfgOut["moneda"] != "UYU" || cfgOut["tema"] != "dark" || cfgOut["_csrf"] != nil {
+		t.Fatalf("unexpected form map decode: %v", cfgOut)
+	}
+
+	// GET query string into map[string]string.
+	qRes := ta.Call(http.MethodGet, "/api/query-map?empresa=Acme&pais=UY", nil)
+	if qRes.Code != http.StatusOK || !strings.Contains(qRes.String(), `"empresa":"Acme"`) {
+		t.Fatalf("query map: %d %s", qRes.Code, qRes.String())
+	}
+
+	// AttachmentBytes headers & content.
+	dlRes := ta.Call(http.MethodGet, "/download", nil)
+	if dlRes.Code != http.StatusOK {
+		t.Fatalf("download status: %d", dlRes.Code)
+	}
+	if cd := dlRes.Header().Get("Content-Disposition"); cd != `attachment; filename="recibo 01.pdf"` {
+		t.Fatalf("Content-Disposition = %q", cd)
+	}
+	if ct := dlRes.Header().Get("Content-Type"); ct != "application/pdf" {
+		t.Fatalf("Content-Type = %q", ct)
+	}
+	if dlRes.String() != "%PDF-1.7 test" {
+		t.Fatalf("download body = %q", dlRes.String())
+	}
+
+	// RawBody respects BodyLimit.
+	bigReq := ta.NewRequest(http.MethodPost, "/small-raw", strings.NewReader("1234567890"), "Authorization", "Bearer CUY-tok")
+	bigRes := ta.Do(bigReq)
+	if bigRes.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("expected 413 for oversized RawBody, got %d (%s)", bigRes.Code, bigRes.String())
+	}
+
+	// SkipPrefixes helper works via WithCSRF too.
+	ta2 := bluebird.NewTestApp(t, bluebird.WithoutDB(), bluebird.WithCSRF(csrf.SkipPrefixes("/hook/")))
+	ta2.Post("/hook/ok", func(c *bluebird.Ctx) error { return c.Text("ok") })
+	if r := ta2.Call(http.MethodPost, "/hook/ok", nil); r.Code != http.StatusOK {
+		t.Fatalf("WithCSRF(SkipPrefixes) got %d, want 200", r.Code)
+	}
+}
+
+func TestAppThemeMetaRendering(t *testing.T) {
+	viewsFS := fstest.MapFS{
+		"resources/views/pages/theme.html": {Data: []byte(`<p>themed</p>`)},
+	}
+	ta := bluebird.NewTestApp(t,
+		bluebird.WithoutDB(),
+		bluebird.WithFS(viewsFS),
+		bluebird.WithConfig(map[string]string{"APP_THEME": "dark"}),
+	)
+	ta.Get("/", func(c *bluebird.Ctx) error {
+		return c.Render("theme", nil, render.Title("Inicio"))
+	})
+	ta.Get("/light", func(c *bluebird.Ctx) error {
+		return c.Render("theme", nil, render.Title("Claro"), render.Theme("light"))
+	})
+
+	res := ta.Call(http.MethodGet, "/", nil)
+	if res.Code != http.StatusOK {
+		t.Fatalf("theme render status %d: %s", res.Code, res.String())
+	}
+	body := res.String()
+	if !strings.Contains(body, `class="dark"`) || !strings.Contains(body, `var d="dark"`) {
+		t.Fatalf("expected SSR dark theme in HTML/script, got:\n%s", body)
+	}
+
+	resLight := ta.Call(http.MethodGet, "/light", nil)
+	if !strings.Contains(resLight.String(), `var d="light"`) {
+		t.Fatalf("expected render.Theme(light) override in script, got:\n%s", resLight.String())
+	}
+}
+
+func TestParallelTestAppsIsolatedDB(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		label string
+	}{
+		{name: "alpha", label: "tenant-alpha"},
+		{name: "beta", label: "tenant-beta"},
+		{name: "gamma", label: "tenant-gamma"},
+	} {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ta := bluebird.NewTestApp(t)
+			ctx := ta.Context()
+			if _, err := db.Exec(ctx, `CREATE TABLE items (id INTEGER PRIMARY KEY, label TEXT)`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec(ctx, `INSERT INTO items (label) VALUES (?)`, tc.label); err != nil {
+				t.Fatal(err)
+			}
+			ta.Get("/items", func(c *bluebird.Ctx) error {
+				rows, err := db.Query(c, `SELECT label FROM items`)
+				if err != nil {
+					return err
+				}
+				return c.JSON(rows)
+			})
+			ta.Get("/whoami", func(c *bluebird.Ctx) error {
+				u := c.User()
+				return c.JSON(bluebird.M{"id": u.ID, "name": u.Name})
+			})
+
+			res := ta.Call(http.MethodGet, "/items", nil)
+			if res.Code != http.StatusOK || !strings.Contains(res.String(), tc.label) {
+				t.Fatalf("%s: unexpected items response %d %s", tc.name, res.Code, res.String())
+			}
+			var rows []map[string]any
+			if err := res.JSON(&rows); err != nil || len(rows) != 1 || rows[0]["label"] != tc.label {
+				t.Fatalf("%s: DB isolation failed, got %v (err=%v)", tc.name, rows, err)
+			}
+
+			// DoAs attaches auth identity cleanly for handlers without global state.
+			authRes := ta.DoAs(&auth.Identity{ID: 7, Name: tc.label}, ta.NewRequest(http.MethodGet, "/whoami", nil))
+			if authRes.Code != http.StatusOK || !strings.Contains(authRes.String(), tc.label) {
+				t.Fatalf("DoAs got %d %s", authRes.Code, authRes.String())
+			}
+		})
 	}
 }

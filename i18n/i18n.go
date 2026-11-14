@@ -85,6 +85,13 @@ func flatten(prefix string, in map[string]any, out map[string]string) {
 // Default returns LANG_DEFAULT (default "es").
 func Default() string { return config.Get("LANG_DEFAULT", "es") }
 
+// Reset clears all loaded translations (useful in tests).
+func Reset() {
+	mu.Lock()
+	dicts = map[string]map[string]string{}
+	mu.Unlock()
+}
+
 // Languages returns the loaded languages, sorted.
 func Languages() []string {
 	mu.RLock()

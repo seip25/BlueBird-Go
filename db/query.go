@@ -388,45 +388,45 @@ func stripOrderBy(q string) string {
 
 // ─── Package-level shortcuts on the default connection ───────────────────────
 
-// Exec runs a statement on the default connection.
+// Exec runs a statement on the default (or context) connection.
 func Exec(ctx context.Context, query string, args ...any) (Result, error) {
-	d, err := Get()
+	d, err := FromContext(ctx)
 	if err != nil {
 		return Result{}, err
 	}
 	return d.Exec(ctx, query, args...)
 }
 
-// Query runs a query on the default connection.
+// Query runs a query on the default (or context) connection.
 func Query(ctx context.Context, query string, args ...any) ([]Row, error) {
-	d, err := Get()
+	d, err := FromContext(ctx)
 	if err != nil {
 		return nil, err
 	}
 	return d.Query(ctx, query, args...)
 }
 
-// First returns the first row on the default connection.
+// First returns the first row on the default (or context) connection.
 func First(ctx context.Context, query string, args ...any) (Row, error) {
-	d, err := Get()
+	d, err := FromContext(ctx)
 	if err != nil {
 		return nil, err
 	}
 	return d.First(ctx, query, args...)
 }
 
-// Value scans a single value on the default connection.
+// Value scans a single value on the default (or context) connection.
 func Value(ctx context.Context, dest any, query string, args ...any) error {
-	d, err := Get()
+	d, err := FromContext(ctx)
 	if err != nil {
 		return err
 	}
 	return d.Value(ctx, dest, query, args...)
 }
 
-// Tx runs fn in a transaction on the default connection.
+// Tx runs fn in a transaction on the default (or context) connection.
 func Tx(ctx context.Context, fn func(ctx context.Context) error) error {
-	d, err := Get()
+	d, err := FromContext(ctx)
 	if err != nil {
 		return err
 	}

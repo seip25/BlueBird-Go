@@ -46,3 +46,30 @@ func TestDuration(t *testing.T) {
 		}
 	}
 }
+
+func TestResetAndSnapshot(t *testing.T) {
+	prev := Snapshot()
+	defer Restore(prev)
+
+	Reset()
+	dir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir, ".env"), []byte("TEST_RESET_K=fileval\n"), 0o644)
+	if err := Load(dir); err != nil {
+		t.Fatal(err)
+	}
+	Set("TEST_RESET_O", "overval")
+	if Get("TEST_RESET_K") != "fileval" || Get("TEST_RESET_O") != "overval" {
+		t.Fatalf("unexpected loaded values: %q %q", Get("TEST_RESET_K"), Get("TEST_RESET_O"))
+	}
+
+	snap := Snapshot()
+	Reset()
+	if Get("TEST_RESET_K") != "" || Get("TEST_RESET_O") != "" {
+		t.Fatalf("expected empty after Reset, got %q %q", Get("TEST_RESET_K"), Get("TEST_RESET_O"))
+	}
+
+	Restore(snap)
+	if Get("TEST_RESET_K") != "fileval" || Get("TEST_RESET_O") != "overval" {
+		t.Fatalf("expected restored values, got %q %q", Get("TEST_RESET_K"), Get("TEST_RESET_O"))
+	}
+}

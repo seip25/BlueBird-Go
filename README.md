@@ -224,6 +224,8 @@ prioridad creciente). **Las variables reales del sistema siempre ganan.** Soport
 | --- | --- | --- |
 | `APP_NAME` | `bluebird` | Nombre técnico (binario, carpeta de datos en escritorio) |
 | `APP_TITLE` | `APP_NAME` | Nombre visible (títulos, `og:site_name`) |
+| `APP_THEME` | `system` | Tema inicial antes de `localStorage` (`dark` · `light` · `system`) |
+| `APP_CURRENCY` `NUMBER_FORMAT` | `$` `es` | Moneda y separadores numéricos (`es` `1.234,56` · `us` `1,234.56`) |
 | `APP_ENV` | `production` | `development`, `testing`, `production`… |
 | `APP_DEBUG` | `false` | Recarga en caliente, errores detallados, plantillas desde disco |
 | `APP_URL` | — | URL pública (canonical, sitemap, cookies `Secure` si es https) |
@@ -259,7 +261,7 @@ prioridad creciente). **Las variables reales del sistema siempre ganan.** Soport
 | `TLS_AUTOCERT` `TLS_DOMAINS` `TLS_EMAIL` `TLS_CACHE_DIR` | — | HTTPS automático sin nginx |
 | `TLS_CERT` `TLS_KEY` | — | HTTPS con certificados propios |
 | `ROBOTS_BLOCK_NON_PROD` | `true` | Fuera de producción `robots.txt` bloquea todo |
-| `DESKTOP_BROWSER` `DESKTOP_WIDTH` `DESKTOP_HEIGHT` `DESKTOP_IDLE_EXIT` `DESKTOP_DATA_DIR` | — | Modo escritorio |
+| `DESKTOP_BROWSER` `DESKTOP_WIDTH` `DESKTOP_HEIGHT` `DESKTOP_ADDR` `DESKTOP_IDLE_EXIT` `DESKTOP_NO_IDLE_EXIT` `DESKTOP_TRAY` `DESKTOP_DATA_DIR` | — | Modo escritorio (ventana, escucha LAN, tray y keep-alive) |
 
 ```go
 import "github.com/seip25/bluebird-go/config"
@@ -270,6 +272,7 @@ config.Duration("CACHE_TTL", time.Minute)   // "5m", "2d", "1w", "3600"
 config.List("ALLOWED_IPS")                  // "a,b,c" → []string
 config.Must("STRIPE_KEY")                   // panic con mensaje claro si falta
 config.IsDebug(); config.IsProduction(); config.AppURL(); config.Path("storage", "x.txt")
+config.Reset()                              // limpia config cargada y overrides (tests)
 ```
 
 ---
@@ -311,12 +314,12 @@ app.URL("admin.user", "id", 5)                           // "/admin/users/5"
 | `c.FormValue("x")` · `c.Header("X")` · `c.Cookie("x")` | Lectura |
 | `c.SetHeader(k, v)` · `c.SetCookie(&http.Cookie{…})` | Escritura (cookies `HttpOnly`/`Lax` por defecto) |
 | `c.IP()` | IP real según `TRUSTED_PROXIES` |
-| `c.Bind(&v)` · `bluebird.Bind[T](c)` · `c.Decode(&v)` | JSON / form / multipart / query + validación |
-| `c.Render("page", data, opts…)` | HTML con layout |
+| `c.Bind(&v)` · `c.BindMap(&m)` · `c.RawBody()` · `bluebird.Bind[T](c)` · `c.Decode(&v)` | JSON / form / multipart / query + validación, mapas y cuerpo crudo |
+| `c.Render("page", data, opts…)` | HTML con layout (`render.Title`, `render.Theme("dark")`, …) |
 | `c.FormError("page", err, data)` | 422: JSON para fetch, o re-render del form con errores |
 | `c.JSON(v)` · `c.OK(msg, data)` · `c.Fail(msg, code)` · `c.Invalid(err)` | JSON |
 | `c.HTML(s)` · `c.Text(s)` · `c.Blob(ct, b)` · `c.NoContent()` | Otras respuestas |
-| `c.File(path)` · `c.Attachment(path, name)` | Archivos (Range, caché) |
+| `c.File(path)` · `c.Attachment(path, name)` · `c.AttachmentBytes(name, ct, b)` | Archivos en disco o descarga de bytes en memoria |
 | `c.Redirect(url)` · `c.Back("/")` | 302/303; para acciones de bluebird.js responde `{"redirect": url}` |
 | `c.Status(201).JSON(v)` | Status para la siguiente respuesta |
 | `c.User()` · `c.Login(identity)` · `c.Logout()` | Auth |
@@ -445,8 +448,15 @@ El layout mínimo (el del framework) es:
 `safeJS` · `dict "k" v …` · `list a b` · `add` `sub` `mul` `div` `mod` · `seq 5` · `upper` `lower`
 `title` `trim` `replace` `split` `join` `truncate 80 .Text` `nl2br` `initials` · `contains`
 `hasPrefix` `hasSuffix` · `default "—" .x` · `date "02/01/2006 15:04" .CreatedAt` (en
-`APP_TIMEZONE`) · `now` · `config "APP_URL"` (nunca expone claves/secretos) · `appName` ·
+`APP_TIMEZONE`) · `formatNum .n` (`1.234` / `1.234,56`, decimales opcionales `formatNum .n 2`) ·
+`formatMoney .total` (`$1.234,56`, respeta `APP_CURRENCY` y `NUMBER_FORMAT`) ·
+`int` `int64` `float` · `numEq` `numNe` `numLt` `numLe` `numGt` `numGe` (comparación segura entre
+`int`, `int64`, `float`…) · `now` · `config "APP_URL"` (nunca expone claves/secretos) · `appName` ·
 `datatable` · `carousel`.
+
+Tema inicial: configurá `APP_THEME=dark` en `.env` o `render.Theme("dark")` por vista para aplicar
+la clase `.dark` en `<head>` antes del primer pintado si el usuario todavía no guardó `bb-theme`
+en `localStorage`.
 
 Funciones propias: `app.Views.AddFuncs(template.FuncMap{"precio": formatPrecio})`.
 
@@ -677,10 +687,15 @@ func Register(c *bluebird.Ctx) error {
 }
 ```
 
-**Bind:** solo llena los campos del struct (anti mass-assignment). Los campos con `bind:"-"`
-(id, timestamps de `model.Base`, `role`…) **se ponen en cero siempre**, aunque vengan en el body.
-Convierte strings de formularios a `bool`, números y fechas (también cuando llegan como JSON
-desde bluebird.js). Nombre del campo: tag `json`, luego `form`, luego snake_case.
+- **Bind:** solo llena los campos del struct (anti mass-assignment). Los campos con `bind:"-"`
+  (id, timestamps de `model.Base`, `role`…) **se ponen en cero siempre**, aunque vengan en el body.
+  Convierte strings de formularios a `bool`, números y fechas (también cuando llegan como JSON
+  desde bluebird.js). Nombre del campo: tag `json`, luego `form`, luego snake_case.
+- **Payloads dinámicos y webhooks:** `c.BindMap(&m)` (o `c.Decode(&m)` / `c.Bind(&m)` con
+  `map[string]any` o `map[string]string`) acepta objetos JSON, formularios (omitirá `_csrf`) o query
+  params sin declarar un struct. `c.RawBody()` lee y cachea el cuerpo crudo respetando
+  `BodyLimit` y restaura `c.R.Body` para poder verificar firmas HMAC o recibir binarios (`gzip`)
+  y seguir usando `Bind` después.
 
 | Regla | Descripción |
 | --- | --- |
@@ -740,6 +755,12 @@ page, err := db.Default().Paginate(c, 2, 20, 100, "SELECT * FROM orders WHERE us
 - Placeholders siempre con `?` (en Postgres se convierten a `$1, $2…`). Un slice como argumento
   expande `IN (?)`. Los `bool` se normalizan a `1/0` en SQLite/MySQL.
 - `db.IsUniqueViolation(err)` detecta duplicados en los tres motores.
+- **Backups online consistentes (SQLite WAL):** `db.Backup(ctx, destPath)` y
+  `d.BackupTo(ctx, destPath)` ejecutan `VACUUM INTO` a un temporal seguido de `os.Rename` atómico
+  para capturar todos los cambios pendientes del `-wal` en un único archivo listo para descargar o
+  respaldar.
+- `db.WithDB(ctx, d)` inyecta una conexión en el `context.Context` (usado por `TestApp` y casos
+  multi-base).
 
 ### Transacciones
 
@@ -944,10 +965,17 @@ if err != nil || !hash.Verify(in.Password, user.Password) {
 }
 token, err := c.Login(auth.Identity{ID: user.ID, Name: user.Name, Email: user.Email, Role: user.Role,
 	Permissions: []string{"posts.*"}}, auth.Options{TTL: 30 * 24 * time.Hour})
+// Con checkbox "Recordarme" (false emite cookie de sesión que vence al cerrar el navegador):
+token, err = c.Login(id, auth.WithRemember(in.Remember)) // o auth.Options{SessionOnly: true}
 return c.Redirect("/dashboard")
 
 // Logout: revoca la sesión en el servidor (aunque alguien conserve la cookie) y borra la cookie
 c.Logout()
+
+// Auto-login local para apps duales Web + Desktop (127.0.0.1 en desktop, OTP/login en LAN):
+app.Use(desktop.AutoAuth(func(r *http.Request) (*auth.Identity, error) {
+	return &auth.Identity{ID: 1, Name: "Equipo local", Role: "admin"}, nil
+})) // envuelve auth.LoopbackMiddleware (ignora headers X-Forwarded-* por defecto)
 
 // Usuario actual (handler, middleware o plantilla: .User / .Auth)
 if u := c.User(); u != nil { u.ID; u.Role; u.HasRole("admin"); u.Can("posts.edit") }
@@ -1013,9 +1041,17 @@ Activado por defecto en dos capas:
    bluebird.js y `Http()` lo envían solos.
 
 ```go
-bluebird.New(bluebird.WithCSRF(csrf.Options{Exempt: []string{"/webhooks/"}, TrustedOrigins: []string{"https://admin.midominio.com"}}))
+app := bluebird.New(
+	bluebird.WithCSRF(csrf.SkipPrefixes("/api/webhooks", "/api/nube/")),
+	// o bluebird.WithCSRFExempt("/webhooks/"),
+	// o csrf.Options{Skip: func(r *http.Request) bool { … }, TrustedOrigins: []string{"https://admin.midominio.com"}},
+)
+app.SkipCSRF("/webhooks_paypal") // también se puede agregar al registrar rutas
 // o CSRF_EXEMPT=/webhooks/,/api/public/   CSRF_TRUSTED_ORIGINS=https://…
 ```
+
+Las peticiones API con `Authorization: Bearer <token>` y sin cookie de sesión activa saltan
+automáticamente la validación CSRF.
 
 ---
 
@@ -1072,11 +1108,13 @@ upload.Delete(file.Path)
 
 - El tipo se detecta **por el contenido** (no se confía en el cliente) y la extensión sale del MIME.
 - Nombre aleatorio (UUID); `KeepOriginalName: true` usa un slug del nombre original + sufijo.
-- HTML, SVG, JS, PHP y XML se rechazan salvo `AllowDangerous: true`.
+- HTML, SVG, JS y PHP se rechazan salvo `AllowDangerous: true`. Los XML (`.xml`, como CFE DGI) se
+  rechazan por defecto y pueden habilitarse de forma aislada con `AllowXML: true` (y/o
+  `Types: upload.XML`) **sin** permitir HTML/SVG/JS/PHP ni servirse inline.
 - La escritura pasa por **`os.Root`**: path traversal imposible. Las carpetas solo aceptan `a-z0-9_-/`.
 - Se sirven en `/uploads/` con `nosniff`, CSP `sandbox` y descarga forzada para lo que no es
-  imagen/video/audio/PDF.
-- Conjuntos: `upload.Images`, `upload.Documents`, `upload.Media`, o `[]string{"image/*", "application/pdf"}`.
+  imagen/video/audio/PDF (incluyendo `.xml`).
+- Conjuntos: `upload.Images`, `upload.Documents`, `upload.Media`, `upload.XML`, o `[]string{"image/*", "application/pdf"}`.
 
 ---
 
@@ -1156,6 +1194,18 @@ res, err := table.PaginateQuery(model.Query[Order](c).WhereEq("tenant_id", tid),
 
 En plantillas: `{{ .Pagination .res }}`, `href="{{ .res.Query.SortURL "name" }}"`,
 `{{ .res.Query.URL "page" "2" }}`. La búsqueda escapa `%` y `_` y no distingue mayúsculas.
+
+Exportación CSV lista para Excel en español (BOM UTF-8 + separador `;` + protección contra formula injection):
+
+```go
+csvBytes, err := table.ExportCSV[Order](c, q, []table.Column[Order]{
+	table.Col("Fecha", func(o Order) string { return o.CreatedAt.Format("02/01/2006") }),
+	table.Col("Total", func(o Order) string { return fmt.Sprintf("%.2f", o.Total) }),
+}, "customer")
+if err != nil { return err }
+return c.AttachmentBytes("ordenes.csv", "text/csv; charset=utf-8", csvBytes)
+// También: table.ExportQueryCSV, table.ToCSV, table.WriteCSV (si no pasás columnas usa reflexión)
+```
 
 ---
 
@@ -1269,7 +1319,7 @@ El CLI los ejecuta con `go run .`; en producción se usan directamente: `./miapp
 | Comando | Descripción |
 | --- | --- |
 | `serve [--host --port]` | Servidor HTTP (comando por defecto) |
-| `desktop` | Modo aplicación de escritorio |
+| `desktop [--addr --no-idle-exit --tray]` | Modo aplicación de escritorio |
 | `routes` | Lista de rutas |
 | `migrate` · `migrate:status` · `migrate:rollback [--steps N]` · `migrate:fresh [--force] [--seed]` | Migraciones |
 | `make:migration [nombre]` · `make:seed <nombre>` | Generadores que necesitan los modelos compilados |
@@ -1297,9 +1347,25 @@ bluebird build --desktop --all           # binarios que abren la ventana con dob
   instalación.
 - Las migraciones se aplican solas al arrancar.
 - **Una sola instancia:** si ya está abierta, solo abre otra ventana.
-- Se cierra sola cuando se cierra la última ventana (`DESKTOP_IDLE_EXIT`, 4 s por defecto).
+- **Logs automáticos a archivo:** `desktop.Prepare` / `Run` redirige los logs del framework a
+  `<DataDir>/logs/app.log` (con rotación a `.1` al superar 5 MB), funcionando sin consola incluso
+  en builds `-ldflags="-H windowsgui"`.
+- **Acceso LAN y modo en segundo plano / System Tray:** configurá `ListenAddr: "0.0.0.0:0"`
+  (`DESKTOP_ADDR` o `--addr`), `NoIdleExit: true` (`DESKTOP_NO_IDLE_EXIT`, `DESKTOP_IDLE_EXIT=0`),
+  `KeepAlive func() bool` / `desktop.SetKeepAlive(bool)` o `Tray: true` (`DESKTOP_TRAY` o `--tray`)
+  para mantener el servidor vivo al cerrar la ventana (por ejemplo para acceso móvil QR + OTP en red
+  local). En Windows muestra ícono nativo en la bandeja del sistema (`Abrir` / `Salir`) sin CGO;
+  en macOS/Linux mantiene el servidor activo en segundo plano. `desktop.Quit()` cierra desde código.
+- **Diálogos nativos sin CGO:** `desktop.PickFolder(desktop.DialogOptions{Title: "Elegir carpeta"})`
+  y `desktop.PickFile(desktop.DialogOptions{Filters: ...})` abren el selector nativo de
+  Windows/macOS/Linux y devuelven `desktop.ErrCancelled` si el usuario cancela.
+- **Auto-login local opcional:** `desktop.AutoAuth(...)` autentica solo loopback (`127.0.0.1`/`::1`)
+  en `DESKTOP_MODE` sin exponer acceso automático a clientes LAN ni detrás de proxies.
+- Se cierra sola cuando se cierra la última ventana (`DESKTOP_IDLE_EXIT`, 4 s por defecto) salvo
+  que `NoIdleExit`, `KeepAlive` o `Tray` estén activos.
 - Cookies sin `Secure` (corre en `http://127.0.0.1`).
-- Variables: `DESKTOP_BROWSER` (ruta del navegador), `DESKTOP_WIDTH`/`DESKTOP_HEIGHT`, `DESKTOP_DATA_DIR`.
+- Variables: `DESKTOP_BROWSER`, `DESKTOP_WIDTH`/`DESKTOP_HEIGHT`, `DESKTOP_ADDR`,
+  `DESKTOP_IDLE_EXIT`, `DESKTOP_NO_IDLE_EXIT`, `DESKTOP_TRAY`, `DESKTOP_DATA_DIR`.
 
 Todo el sistema (auth, SQLite, uploads, WebSocket) funciona igual que en la web. Para firmar los
 ejecutables o crear instaladores (`.msi`, `.dmg`) usá las herramientas de cada plataforma sobre el
@@ -1367,24 +1433,32 @@ continua de SQLite a S3 se puede sumar [Litestream](https://litestream.io).
 
 ## 🧪 Tests
 
-`App` es un `http.Handler`:
+`bluebird.NewTestApp(t, ...)` crea una instancia aislada por test con su propio `TempDir` y
+SQLite dedicada en `ta.DB` (sin pisar `db.Default()`), ideal para tests HTTP paralelos:
 
 ```go
 func TestHome(t *testing.T) {
-	t.Setenv("APP_KEY", strings.Repeat("k", 32))
-	d, _ := db.Open(db.Config{File: filepath.Join(t.TempDir(), "test.db")})
-	db.SetDefault(d)
-	a := app.New(os.DirFS("..")) // tu paquete app (proyecto en el directorio padre)
-	srv := httptest.NewServer(a)
-	defer srv.Close()
-	res, _ := http.Get(srv.URL + "/")
-	if res.StatusCode != 200 { t.Fatal(res.Status) }
+	t.Parallel()
+	ta := bluebird.NewTestApp(t) // usa WithDB interno aislado y limpia en t.Cleanup
+	ta.Get("/ping", func(c *bluebird.Ctx) error { return c.OK("ok") })
+
+	res := ta.Call(http.MethodGet, "/ping", nil)
+	if res.Code != 200 {
+		t.Fatal(res.Code)
+	}
 }
 ```
 
-`auth.WithIdentity(ctx, &auth.Identity{…})` simula un usuario en tests de funciones. El framework
-tiene tests de integración (render, partials, CSRF, sesiones, revocación, JWT, roles, WebSocket),
-del ORM y migraciones sobre SQLite real, y de cada paquete: `go test -race ./...`.
+- Helpers en `TestApp`: `ta.Call(...)`, `ta.CallJSON(...)`, `ta.Do(req)`, `ta.AttachCSRF(req)`,
+  `ta.DoAs(id, req)` (inyecta `auth.Identity` sin cookies) y `ta.Context()` (lleva el `*db.DB`
+  del test para `db.*` y `model.*`).
+- Para tests que modifican configuración global de entorno o `.env`, usá `config.Reset()`,
+  `i18n.Reset()`, `bluebird.WithCleanConfig()` o `bluebird.WithConfig(map[string]string{...})`
+  (que restauran el snapshot anterior al finalizar el test). `bluebird.WithoutDB()` omite abrir
+  una SQLite temporal.
+- `auth.WithIdentity(ctx, &auth.Identity{…})` simula un usuario en tests de funciones. El framework
+  tiene tests de integración (render, partials, CSRF, sesiones, revocación, JWT, roles, WebSocket),
+  del ORM y migraciones sobre SQLite real, y de cada paquete: `go test -race ./...`.
 
 ---
 

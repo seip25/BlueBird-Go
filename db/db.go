@@ -309,6 +309,81 @@ func (d *DB) Close() error {
 	return err
 }
 
+// BackupTo writes a consistent, atomic online backup of a SQLite database
+// to destPath (including pending WAL changes) using VACUUM INTO and an atomic rename.
+func (d *DB) BackupTo(ctx context.Context, destPath string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if d.dialect != SQLite {
+		return errors.New("db: BackupTo supports SQLite only (use pg_dump / mysqldump)")
+	}
+	if strings.TrimSpace(destPath) == "" {
+		return errors.New("db: backup path is required")
+	}
+	if d.InTx(ctx) {
+		return errors.New("db: cannot run BackupTo inside an active transaction")
+	}
+	dest := config.Path(destPath)
+	dir := filepath.Dir(dest)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("db: backup mkdir: %w", err)
+	}
+	f, err := os.CreateTemp(dir, ".bb-backup-*.tmp")
+	if err != nil {
+		return fmt.Errorf("db: backup temp: %w", err)
+	}
+	tmp := f.Name()
+	_ = f.Close()
+	_ = os.Remove(tmp) // SQLite VACUUM INTO requires the destination file not to exist yet.
+	defer os.Remove(tmp)
+
+	if _, err := d.w.ExecContext(ctx, "VACUUM INTO ?", tmp); err != nil {
+		return fmt.Errorf("db: vacuum into: %w", err)
+	}
+	if err := os.Rename(tmp, dest); err != nil {
+		return fmt.Errorf("db: backup rename: %w", err)
+	}
+	return nil
+}
+
+// Backup writes a consistent online SQLite backup of the default (or context) database to destPath.
+func Backup(ctx context.Context, destPath string) error {
+	d, err := FromContext(ctx)
+	if err != nil {
+		return err
+	}
+	return d.BackupTo(ctx, destPath)
+}
+
+type ctxDBKey struct{}
+
+// WithDB attaches d to ctx so package-level db and model calls running with ctx
+// use d instead of db.Default() (useful for parallel tests and multi-tenant DBs).
+func WithDB(ctx context.Context, d *DB) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, ctxDBKey{}, d)
+}
+
+// ContextDB returns the *DB attached to ctx via WithDB, or nil if none is set.
+func ContextDB(ctx context.Context) *DB {
+	if ctx == nil {
+		return nil
+	}
+	d, _ := ctx.Value(ctxDBKey{}).(*DB)
+	return d
+}
+
+// FromContext returns the *DB attached to ctx via WithDB, falling back to Get().
+func FromContext(ctx context.Context) (*DB, error) {
+	if d := ContextDB(ctx); d != nil {
+		return d, nil
+	}
+	return Get()
+}
+
 // ─── Default connection ──────────────────────────────────────────────────────
 
 var (

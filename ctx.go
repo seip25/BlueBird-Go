@@ -2,6 +2,7 @@ package bluebird
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -32,9 +33,12 @@ type Ctx struct {
 	R   *http.Request
 	App *App
 
-	status int
-	store  map[string]any
-	tw     *trackWriter
+	status      int
+	store       map[string]any
+	tw          *trackWriter
+	rawBody     []byte
+	rawBodyErr  error
+	rawBodyDone bool
 }
 
 type trackWriter struct {
@@ -317,8 +321,52 @@ func (c *Ctx) Attachment(path, name string) error {
 	if name == "" {
 		name = filepath.Base(path)
 	}
-	c.W.Header().Set("Content-Disposition", `attachment; filename="`+strings.ReplaceAll(name, `"`, "")+`"`)
+	setAttachmentDisposition(c.W, name)
 	return c.File(path)
+}
+
+// AttachmentBytes writes in-memory bytes as a file download with Content-Disposition.
+func (c *Ctx) AttachmentBytes(name, contentType string, data []byte) error {
+	if contentType == "" {
+		contentType = "application/octet-stream"
+	}
+	setAttachmentDisposition(c.W, name)
+	if c.W.Header().Get("X-Content-Type-Options") == "" {
+		c.W.Header().Set("X-Content-Type-Options", "nosniff")
+	}
+	return c.Blob(contentType, data)
+}
+
+func setAttachmentDisposition(w http.ResponseWriter, name string) {
+	clean := strings.NewReplacer(`"`, "", "\r", "", "\n", "").Replace(name)
+	if clean == "" {
+		clean = "download"
+	}
+	w.Header().Set("Content-Disposition", `attachment; filename="`+clean+`"`)
+}
+
+// RawBody reads and caches the request body (respecting middleware.BodyLimit),
+// restoring c.R.Body afterwards so subsequent Bind/ParseForm calls still work.
+func (c *Ctx) RawBody() ([]byte, error) {
+	if c.rawBodyDone {
+		return c.rawBody, c.rawBodyErr
+	}
+	c.rawBodyDone = true
+	if c.R == nil || c.R.Body == nil {
+		return nil, nil
+	}
+	b, err := io.ReadAll(c.R.Body)
+	if err != nil {
+		c.rawBodyErr = err
+		return nil, err
+	}
+	_ = c.R.Body.Close()
+	c.rawBody = b
+	c.R.Body = io.NopCloser(bytes.NewReader(b))
+	c.R.GetBody = func() (io.ReadCloser, error) {
+		return io.NopCloser(bytes.NewReader(b)), nil
+	}
+	return c.rawBody, nil
 }
 
 // Render renders a page of resources/views/pages with the layout.
