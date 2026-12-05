@@ -84,6 +84,7 @@ func cmdNew(args []string) error {
 	local := fset.String("local", "", "path to a local copy of bluebird-go (adds a replace directive)")
 	noInstall := fset.Bool("no-install", false, "do not download dependencies nor create the database")
 	title := fset.String("title", "", "human name of the app")
+	tmpl := fset.String("template", "web", "project template: web | minimal | api")
 	// Allow flags after the name.
 	var name string
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
@@ -96,7 +97,11 @@ func cmdNew(args []string) error {
 		name = fset.Arg(0)
 	}
 	if name == "" {
-		return errors.New("usage: bluebird new <name>")
+		return errors.New("usage: bluebird new <name> [--template web|minimal|api]")
+	}
+	preset := strings.ToLower(strings.TrimSpace(*tmpl))
+	if preset != "web" && preset != "minimal" && preset != "api" {
+		return fmt.Errorf("unknown template %q (use web, minimal, or api)", *tmpl)
 	}
 	dir := name
 	base := slugRe.ReplaceAllString(strings.ToLower(filepath.Base(name)), "-")
@@ -110,10 +115,13 @@ func cmdNew(args []string) error {
 		return fmt.Errorf("directory %s is not empty", dir)
 	}
 	d := tplData{Module: *module, Name: base, Title: *title, Key: config.GenerateKey()}
-	fmt.Printf("Creating %s (module %s)\n", dir, d.Module)
+	fmt.Printf("Creating %s (module %s, template %s)\n", dir, d.Module, preset)
 	err := fs.WalkDir(templates, "skeleton", func(p string, e fs.DirEntry, err error) error {
 		if err != nil || e.IsDir() {
 			return err
+		}
+		if skipForPreset(preset, p) {
+			return nil
 		}
 		src, err := fs.ReadFile(templates, p)
 		if err != nil {
@@ -139,8 +147,17 @@ func cmdNew(args []string) error {
 	if err != nil {
 		return err
 	}
+	if preset != "web" {
+		if err := writePresetOverrides(dir, preset, d); err != nil {
+			return err
+		}
+	}
 	if *noInstall {
-		fmt.Println("\nDone. Next: cd", dir, "&& go mod tidy && bluebird make:migration create_users && bluebird migrate && bluebird dev")
+		if preset == "web" {
+			fmt.Println("\nDone. Next: cd", dir, "&& go mod tidy && bluebird make:migration create_users && bluebird migrate && bluebird dev")
+		} else {
+			fmt.Println("\nDone. Next: cd", dir, "&& go mod tidy && bluebird dev")
+		}
 		return nil
 	}
 	inDir := func(name string, args ...string) error {
@@ -165,12 +182,14 @@ func cmdNew(args []string) error {
 	if err := inDir("go", "mod", "tidy"); err != nil {
 		return err
 	}
-	fmt.Println("\nCreating the database…")
-	if err := inDir("go", "run", ".", "make:migration", "create_users"); err != nil {
-		return err
-	}
-	if err := inDir("go", "run", ".", "migrate"); err != nil {
-		return err
+	if preset == "web" {
+		fmt.Println("\nCreating the database…")
+		if err := inDir("go", "run", ".", "make:migration", "create_users"); err != nil {
+			return err
+		}
+		if err := inDir("go", "run", ".", "migrate"); err != nil {
+			return err
+		}
 	}
 	fmt.Printf(`
 ✓ Project ready.
@@ -397,4 +416,342 @@ func cmdMakeUI(args []string) error {
 	}
 	fmt.Println("\nThe copies in resources/views/components/ui override the framework ones.")
 	return nil
+}
+
+func cmdMakeComponent(args []string) error {
+	fset := flag.NewFlagSet("make:component", flag.ContinueOnError)
+	force := fset.Bool("force", false, "overwrite existing component")
+	var raw string
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		raw, args = args[0], args[1:]
+	}
+	if err := fset.Parse(args); err != nil {
+		return err
+	}
+	if raw == "" {
+		raw = fset.Arg(0)
+	}
+	name := strings.Trim(strings.ToLower(raw), "/")
+	if name == "" || !regexp.MustCompile(`^[a-z0-9_/-]+$`).MatchString(name) {
+		return errors.New("usage: bluebird make:component <name> (e.g. alert-box, admin/row)")
+	}
+	tag := strings.ReplaceAll(name, "/", ".")
+	d := tplData{Snake: name, Var: tag}
+	out, err := stub("component.html.tmpl", d)
+	if err != nil {
+		return err
+	}
+	target := filepath.Join("resources", "views", "components", filepath.FromSlash(name)+".html")
+	if err := writeFile(target, out, *force); err != nil {
+		return err
+	}
+	fmt.Printf("\nUse it in templates as: <x-%s title=\"...\">...</x-%s>\n", tag, tag)
+	return nil
+}
+
+func cmdMakeLayout(args []string) error {
+	fset := flag.NewFlagSet("make:layout", flag.ContinueOnError)
+	force := fset.Bool("force", false, "overwrite existing layout")
+	var raw string
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		raw, args = args[0], args[1:]
+	}
+	if err := fset.Parse(args); err != nil {
+		return err
+	}
+	if raw == "" {
+		raw = fset.Arg(0)
+	}
+	name := strings.Trim(strings.ToLower(raw), "/")
+	if name == "" || !regexp.MustCompile(`^[a-z0-9_-]+$`).MatchString(name) {
+		return errors.New("usage: bluebird make:layout <name> (e.g. admin)")
+	}
+	out, err := stub("layout.html.tmpl", tplData{Snake: name})
+	if err != nil {
+		return err
+	}
+	target := filepath.Join("resources", "views", "layouts", name+".html")
+	if err := writeFile(target, out, *force); err != nil {
+		return err
+	}
+	fmt.Printf("\nUse it in pages with: {{/* layout: %s */}}\n", name)
+	return nil
+}
+
+func cmdMakeAuth(args []string) error {
+	fset := flag.NewFlagSet("make:auth", flag.ContinueOnError)
+	force := fset.Bool("force", false, "overwrite existing auth files")
+	if err := fset.Parse(args); err != nil {
+		return err
+	}
+	mod, err := projectModule()
+	if err != nil {
+		return err
+	}
+	d := tplData{Module: mod, Name: projectName()}
+	files := map[string]string{
+		"skeleton/app/models/user.go.tmpl":                            filepath.Join("app", "models", "user.go"),
+		"skeleton/app/handlers/auth.go.tmpl":                          filepath.Join("app", "handlers", "auth.go"),
+		"skeleton/app/handlers/dashboard.go.tmpl":                     filepath.Join("app", "handlers", "dashboard.go"),
+		"skeleton/resources/views/pages/login.html.tmpl":              filepath.Join("resources", "views", "pages", "login.html"),
+		"skeleton/resources/views/pages/register.html.tmpl":           filepath.Join("resources", "views", "pages", "register.html"),
+		"skeleton/resources/views/pages/two-factor.html.tmpl":         filepath.Join("resources", "views", "pages", "two-factor.html"),
+		"skeleton/resources/views/pages/account-2fa.html.tmpl":        filepath.Join("resources", "views", "pages", "account-2fa.html"),
+		"skeleton/resources/views/pages/forgot-password.html.tmpl":    filepath.Join("resources", "views", "pages", "forgot-password.html"),
+		"skeleton/resources/views/pages/reset-password.html.tmpl":     filepath.Join("resources", "views", "pages", "reset-password.html"),
+		"skeleton/resources/views/pages/dashboard.html.tmpl":          filepath.Join("resources", "views", "pages", "dashboard.html"),
+		"skeleton/resources/views/components/nav.html.tmpl":           filepath.Join("resources", "views", "components", "nav.html"),
+	}
+	for srcPath, target := range files {
+		raw, err := fs.ReadFile(templates, srcPath)
+		if err != nil {
+			return err
+		}
+		out, err := renderTpl(srcPath, string(raw), d)
+		if err != nil {
+			return err
+		}
+		if err := writeFile(target, out, *force); err != nil {
+			return err
+		}
+	}
+
+	// Ensure app/app.go registers models if it omitted the blank import.
+	appPath := filepath.Join("app", "app.go")
+	if appSrc, err := os.ReadFile(appPath); err == nil {
+		modelImport := `"` + mod + `/app/models"`
+		if !bytes.Contains(appSrc, []byte(modelImport)) && bytes.Contains(appSrc, []byte("import (")) {
+			appSrc = bytes.Replace(appSrc, []byte("import (\n"), []byte("import (\n\t_ "+modelImport+"\n"), 1)
+			if formatted, err := format.Source(appSrc); err == nil {
+				appSrc = formatted
+			}
+			_ = os.WriteFile(appPath, appSrc, 0o644)
+			fmt.Println("  ~ " + appPath + " (models import added)")
+		}
+	}
+
+	routes, err := stub("auth_routes.tmpl", d)
+	if err != nil {
+		return err
+	}
+	routesPath := filepath.Join("app", "routes.go")
+	if src, err := os.ReadFile(routesPath); err == nil && bytes.Contains(src, []byte(routesMarker)) && !bytes.Contains(src, []byte("handlers.LoginPage")) {
+		src = ensureGoImports(src,
+			`"time"`,
+			`"`+frameworkModule+`/auth"`,
+			`"`+frameworkModule+`/ratelimit"`,
+			`"`+mod+`/app/handlers"`,
+		)
+		src = bytes.Replace(src, []byte("\t"+routesMarker), append(routes, []byte("\t"+routesMarker)...), 1)
+		if formatted, err := format.Source(src); err == nil {
+			src = formatted
+		}
+		if err := os.WriteFile(routesPath, src, 0o644); err != nil {
+			return err
+		}
+		fmt.Println("  ~ " + routesPath + " (auth routes added)")
+	} else {
+		fmt.Printf("\nAdd these routes to app/routes.go:\n\n%s\n", routes)
+	}
+	tidy := exec.Command("go", "mod", "tidy")
+	if err := tidy.Run(); err != nil {
+		fmt.Println("! run `go mod tidy` before migrating")
+	}
+	fmt.Println("\nNext: bluebird make:migration create_users && bluebird migrate")
+	return nil
+}
+
+func cmdMakeAdmin(args []string) error {
+	if _, err := projectModule(); err != nil {
+		return err
+	}
+	routesPath := filepath.Join("app", "routes.go")
+	src, err := os.ReadFile(routesPath)
+	if err == nil && bytes.Contains(src, []byte(routesMarker)) && !bytes.Contains(src, []byte("admin.Mount")) {
+		src = ensureGoImports(src, `"`+frameworkModule+`/admin"`)
+		snippet := []byte("\tadmin.Mount(a, admin.Options{})\n")
+		src = bytes.Replace(src, []byte("\t"+routesMarker), append(snippet, []byte("\t"+routesMarker)...), 1)
+		if formatted, err := format.Source(src); err == nil {
+			src = formatted
+		}
+		if err := os.WriteFile(routesPath, src, 0o644); err != nil {
+			return err
+		}
+		fmt.Println("  ~ " + routesPath + " (admin.Mount added)")
+	} else {
+		fmt.Println("\nAdd this to app/routes.go:")
+		fmt.Println(`  import "github.com/seip25/bluebird-go/admin"`)
+		fmt.Println(`  admin.Mount(a, admin.Options{})`)
+	}
+	tidy := exec.Command("go", "mod", "tidy")
+	if err := tidy.Run(); err != nil {
+		fmt.Println("! run `go mod tidy` if admin package is not yet in go.sum")
+	}
+	fmt.Println("\nAdmin panel ready at: http://localhost:8000/admin (requires role=admin)")
+	return nil
+}
+
+func ensureGoImports(src []byte, imports ...string) []byte {
+	for _, imp := range imports {
+		if bytes.Contains(src, []byte(imp)) {
+			continue
+		}
+		if bytes.Contains(src, []byte("import (")) {
+			src = bytes.Replace(src, []byte("import (\n"), []byte("import (\n\t"+imp+"\n"), 1)
+		}
+	}
+	return src
+}
+
+func skipForPreset(preset, p string) bool {
+	if preset == "web" {
+		return false
+	}
+	if preset == "minimal" {
+		switch p {
+		case "skeleton/app/models/user.go.tmpl",
+			"skeleton/app/handlers/auth.go.tmpl",
+			"skeleton/app/handlers/dashboard.go.tmpl",
+			"skeleton/resources/views/pages/login.html.tmpl",
+			"skeleton/resources/views/pages/register.html.tmpl",
+			"skeleton/resources/views/pages/two-factor.html.tmpl",
+			"skeleton/resources/views/pages/account-2fa.html.tmpl",
+			"skeleton/resources/views/pages/forgot-password.html.tmpl",
+			"skeleton/resources/views/pages/reset-password.html.tmpl",
+			"skeleton/resources/views/pages/dashboard.html.tmpl",
+			"skeleton/resources/views/components/nav.html.tmpl":
+			return true
+		}
+		return false
+	}
+	// api preset
+	if strings.HasPrefix(p, "skeleton/resources/") ||
+		strings.HasPrefix(p, "skeleton/public/") ||
+		strings.HasPrefix(p, "skeleton/app/models/") ||
+		strings.HasPrefix(p, "skeleton/app/handlers/") ||
+		p == "skeleton/app/routes.go.tmpl" ||
+		p == "skeleton/app/seeds.go.tmpl" ||
+		p == "skeleton/app/app.go.tmpl" ||
+		p == "skeleton/main.go.tmpl" {
+		return true
+	}
+	return false
+}
+
+func writePresetOverrides(dir, preset string, d tplData) error {
+	write := func(rel, content string) error {
+		return writeFile(filepath.Join(dir, filepath.FromSlash(rel)), []byte(content), true)
+	}
+	if preset == "minimal" {
+		if err := write("app/app.go", fmt.Sprintf(`package app
+
+import (
+	"io/fs"
+
+	bluebird "github.com/seip25/bluebird-go"
+	"github.com/seip25/bluebird-go/seo"
+)
+
+func New(files fs.FS) *bluebird.App {
+	a := bluebird.New(bluebird.WithFS(files))
+	Routes(a)
+	a.SEO(seo.Options{})
+	Seeds()
+	return a
+}
+`)); err != nil {
+			return err
+		}
+		if err := write("app/seeds.go", "package app\n\nfunc Seeds() {}\n"); err != nil {
+			return err
+		}
+		if err := write("app/routes.go", fmt.Sprintf(`package app
+
+import (
+	bluebird "github.com/seip25/bluebird-go"
+
+	"%s/app/handlers"
+)
+
+func Routes(a *bluebird.App) {
+	a.Get("/", handlers.Home).Name("home")
+
+	// bluebird:routes (no borrar: bluebird make:crud / make:auth agregan rutas aquí)
+}
+`, d.Module)); err != nil {
+			return err
+		}
+		if err := write("resources/views/layouts/base.html", `<!DOCTYPE html>
+<html lang="{{ .Page.Lang }}"{{ if eq .Page.Theme "dark" }} class="dark" data-theme="dark"{{ else if eq .Page.Theme "light" }} data-theme="light"{{ end }}>
+<head>
+  {{ template "bluebird/meta" . }}
+  {{ tailwind }}
+  {{ block "head" . }}{{ end }}
+</head>
+<body data-layout="{{ .Layout }}" class="min-h-screen flex flex-col bg-slate-50 text-slate-900 antialiased dark:bg-slate-950 dark:text-slate-100 {{ .Page.BodyClass }}">
+  <main data-bb-outlet class="flex-1"><x-map :items=".Flashes" as="fl"><x-toast :type="$fl.Type" :title="$fl.Title" :description="$fl.Message" /></x-map>{{ template "content" . }}{{ block "scripts" . }}{{ end }}</main>
+  {{ bluebird }}
+  <script src="{{ asset "js/app.js" }}"></script>
+</body>
+</html>
+`); err != nil {
+			return err
+		}
+		return write("resources/views/pages/home.html", `<section class="mx-auto max-w-4xl px-4 py-20 text-center">
+  <h1 class="text-4xl font-black tracking-tight sm:text-5xl">{{ .T "home.headline" }}</h1>
+  <p class="mt-4 text-lg text-slate-600 dark:text-slate-400">{{ .T "home.subtitle" }}</p>
+</section>
+`)
+	}
+
+	// api preset
+	if err := write("main.go", fmt.Sprintf(`package main
+
+import (
+	"embed"
+
+	"%s/app"
+)
+
+//go:embed database/migrations database/seeds
+var files embed.FS
+
+func main() {
+	app.New(files).Run()
+}
+`, d.Module)); err != nil {
+		return err
+	}
+	if err := write("app/app.go", `package app
+
+import (
+	"io/fs"
+
+	bluebird "github.com/seip25/bluebird-go"
+)
+
+func New(files fs.FS) *bluebird.App {
+	a := bluebird.New(bluebird.WithFS(files))
+	Routes(a)
+	Seeds()
+	return a
+}
+`); err != nil {
+		return err
+	}
+	if err := write("app/seeds.go", "package app\n\nfunc Seeds() {}\n"); err != nil {
+		return err
+	}
+	return write("app/routes.go", `package app
+
+import bluebird "github.com/seip25/bluebird-go"
+
+func Routes(a *bluebird.App) {
+	a.Get("/api/ping", func(c *bluebird.Ctx) error {
+		return c.JSON(bluebird.M{"ok": true})
+	})
+
+	// bluebird:routes (no borrar: bluebird make:crud agrega rutas aquí)
+}
+`)
 }

@@ -1,0 +1,34 @@
+{{/*
+  Formulario inteligente con CSRF automático, soporte data-method (PUT/PATCH/DELETE) y envío AJAX vía bluebird.js.
+  <x-form action="/login">
+    <x-input name="email" type="email" label="Email" required />
+    <x-button type="submit" block>Ingresar</x-button>
+  </x-form>
+  <x-form action="/posts/1" method="PUT" toast="Guardado" redirect="/posts">…</x-form>
+  Opciones: action, method (GET|POST|PUT|PATCH|DELETE), native, navigate, multipart, enctype,
+            toast, toastError, snackbar, redirect, redirectDelay, target, refresh,
+            confirm, danger, reset, reload, callback, id, class, attrs
+*/}}
+{{ define "ui/form" }}{{ $m := upper (or .method "POST") }}{{ $htmlMethod := "post" }}{{ if eq $m "GET" }}{{ $htmlMethod = "get" }}{{ end }}
+<form{{ with .action }} action="{{ . }}"{{ end }} method="{{ $htmlMethod }}"
+  {{- if or (eq $m "PUT") (eq $m "PATCH") (eq $m "DELETE") }} data-method="{{ $m }}"{{ end -}}
+  {{- if ne $m "GET" }}{{ if .native }} data-native{{ else }} data-bb-form novalidate{{ end }}{{ else if .navigate }} data-navigate{{ end -}}
+  {{- if .multipart }} enctype="multipart/form-data"{{ else }}{{ with .enctype }} enctype="{{ . }}"{{ end }}{{ end -}}
+  {{- with .id }} id="{{ . }}"{{ end -}}
+  {{- with .toast }}{{ if eq (printf "%T" .) "bool" }} data-toast{{ else }} data-toast="{{ . }}"{{ end }}{{ end -}}
+  {{- with .toastError }}{{ if eq (printf "%T" .) "bool" }} data-toast-error{{ else }} data-toast-error="{{ . }}"{{ end }}{{ end -}}
+  {{- with .snackbar }}{{ if eq (printf "%T" .) "bool" }} data-snackbar{{ else }} data-snackbar="{{ . }}"{{ end }}{{ end -}}
+  {{- with .redirect }} data-redirect="{{ . }}"{{ end -}}
+  {{- with .redirectDelay }} data-redirect-delay="{{ . }}"{{ end -}}
+  {{- with .target }} data-target="{{ . }}"{{ end -}}
+  {{- with .refresh }} data-refresh="{{ . }}"{{ end -}}
+  {{- with .confirm }} data-confirm="{{ . }}"{{ end -}}
+  {{- if .danger }} data-danger{{ end -}}
+  {{- if .reset }} data-reset{{ end -}}
+  {{- if .reload }} data-reload{{ end -}}
+  {{- with .callback }} data-callback="{{ . }}"{{ end }}
+  class="{{ or .class "space-y-5" }}"{{ with .attrs }} {{ . }}{{ end }}>
+  {{ if and (ne $m "GET") .root }}{{ .root.CSRF }}{{ end }}
+  {{ .slot }}
+</form>
+{{ end }}

@@ -1,4 +1,4 @@
-{{/* {{ template "ui/textarea" (dict "name" "bio" "label" "Biografía" "value" ($.Old "bio") "rows" 5 "error" ($.Err "bio")) }} */}}
+{{/* <x-textarea name="bio" label="Biografía" :value='.Old "bio"' :rows="5" :error='.Err "bio"' /> */}}
 {{ define "ui/textarea" }}{{ $id := or .id (print "f-" .name) }}
 <div class="space-y-1.5 {{ .class }}">
   {{ with .label }}<label for="{{ $id }}" class="block text-sm font-medium text-slate-700 dark:text-slate-200">{{ . }}</label>{{ end }}

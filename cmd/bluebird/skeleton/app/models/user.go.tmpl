@@ -9,8 +9,12 @@ type User struct {
 	Name     string `db:"name,size:150" json:"name" validate:"trim,required,min=2,max=150"`
 	Email    string `db:"email,unique" json:"email" validate:"trim,lower,required,email"`
 	Password string `db:"password,hidden,hash" json:"-" validate:"required,password"`
-	Role     string `db:"role,default:user,index" json:"role" bind:"-"`
-	Active   bool   `db:"active,default:true" json:"active" bind:"-"`
+	Role          string `db:"role,default:user,index" json:"role" bind:"-"`
+	Active        bool   `db:"active,default:true" json:"active" bind:"-"`
+	TOTPSecret    string `db:"totp_secret,hidden" json:"-" bind:"-"`
+	TOTPEnabled   bool   `db:"totp_enabled,default:false" json:"totp_enabled" bind:"-"`
+	TOTPLastStep  int64  `db:"totp_last_step,default:0" json:"-" bind:"-"`
+	RecoveryCodes string `db:"recovery_codes,hidden" json:"-" bind:"-"`
 }
 
 func init() { model.Register(&User{}) }

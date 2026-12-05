@@ -1,6 +1,6 @@
 {{/*
-  {{ template "ui/checkbox" (dict "name" "terms" "label" "Acepto los términos" "checked" true) }}
-  {{ template "ui/switch" (dict "name" "notifications" "label" "Notificaciones" "checked" true) }}
+  <x-checkbox name="terms" label="Acepto los términos" checked />
+  <x-switch name="notifications" label="Notificaciones" checked />
 */}}
 {{ define "ui/checkbox" }}
 <label class="flex items-start gap-3 text-sm {{ .class }}">

@@ -1433,9 +1433,76 @@ function bbInitDataTable(el) {
   return build(cfg.data || []);
 }
 
+function bbInitOTP(wrap) {
+  if (wrap._bbOtp) return;
+  wrap._bbOtp = true;
+  const hidden = wrap.querySelector("input");
+  const len = Math.max(1, parseInt(wrap.getAttribute("data-bb-otp") || "6", 10) || 6);
+  if (!hidden) return;
+  hidden.type = "hidden";
+  const boxWrap = document.createElement("div");
+  boxWrap.className = "flex items-center justify-center gap-2";
+  const boxes = [];
+  const sync = () => {
+    hidden.value = boxes.map((b) => b.value).join("");
+  };
+  for (let i = 0; i < len; i++) {
+    const inp = document.createElement("input");
+    inp.type = "text";
+    inp.inputMode = "numeric";
+    inp.maxLength = 1;
+    inp.autocomplete = i === 0 ? "one-time-code" : "off";
+    inp.className = "h-12 w-11 rounded-xl border border-slate-300 bg-white text-center font-mono text-xl font-bold text-slate-900 shadow-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100";
+    if (hidden.value && hidden.value[i]) inp.value = hidden.value[i];
+    inp.addEventListener("input", () => {
+      const digits = inp.value.replace(/\D/g, "");
+      if (digits.length > 1) {
+        digits.split("").slice(0, len - i).forEach((d, k) => { if (boxes[i + k]) boxes[i + k].value = d; });
+        const next = Math.min(len - 1, i + digits.length);
+        boxes[next] && boxes[next].focus();
+      } else {
+        inp.value = digits;
+        if (digits && boxes[i + 1]) boxes[i + 1].focus();
+      }
+      sync();
+    });
+    inp.addEventListener("keydown", (e) => {
+      if (e.key === "Backspace" && !inp.value && boxes[i - 1]) {
+        boxes[i - 1].value = "";
+        boxes[i - 1].focus();
+        sync();
+      }
+    });
+    inp.addEventListener("paste", (e) => {
+      const text = (e.clipboardData || window.clipboardData).getData("text").replace(/\D/g, "");
+      if (!text) return;
+      e.preventDefault();
+      text.split("").slice(0, len).forEach((d, k) => { if (boxes[k]) boxes[k].value = d; });
+      const next = Math.min(len - 1, text.length);
+      boxes[next] && boxes[next].focus();
+      sync();
+    });
+    boxes.push(inp);
+    boxWrap.appendChild(inp);
+  }
+  hidden.insertAdjacentElement("afterend", boxWrap);
+}
+
 function bbInitComponents(root = document) {
   root.querySelectorAll("[data-carousel]").forEach((el) => bbInitCarousel(el));
   root.querySelectorAll("[data-bb-datatable]").forEach((el) => bbInitDataTable(el));
+  root.querySelectorAll("[data-bb-otp]").forEach((el) => bbInitOTP(el));
+  root.querySelectorAll("[data-bb-toast]").forEach((el) => {
+    const opts = {
+      title: el.getAttribute("data-title") || "",
+      description: el.getAttribute("data-description") || "",
+      type: el.getAttribute("data-type") || "info",
+    };
+    if (el.hasAttribute("data-position")) opts.position = el.getAttribute("data-position");
+    if (el.hasAttribute("data-duration")) opts.duration = Number(el.getAttribute("data-duration")) || 4000;
+    el.remove();
+    bb("toast", opts);
+  });
 }
 
 if (typeof window !== "undefined") {

@@ -1,0 +1,31 @@
+<section class="mx-auto max-w-2xl space-y-6">
+  <div>
+    <a href="{{ .Prefix }}/{{ .Resource.Slug }}" class="text-sm text-slate-500 hover:underline">← {{ .Resource.Title }}</a>
+    <h1 class="mt-2 text-3xl font-black tracking-tight">{{ if .IsEdit }}Editar {{ .Resource.Meta.Name }}{{ else }}Nuevo {{ .Resource.Meta.Name }}{{ end }}</h1>
+  </div>
+
+  <x-form :action=".Action" class="space-y-5 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+    <x-map :items=".Fields" as="f">
+      {{ if eq $f.Kind "bool" }}
+        <x-switch :name="$f.Column" :label="$f.Label" :checked="$f.Checked" />
+      {{ else if eq $f.Kind "textarea" }}
+        <x-textarea :name="$f.Column" :label="$f.Label" :value="$f.Value" :required="$f.Required" :error='$.Err $f.Column' :rows="5" />
+      {{ else if eq $f.Kind "datetime" }}
+        <x-input :name="$f.Column" type="datetime-local" :label="$f.Label" :value="$f.Value" :required="$f.Required" :error='$.Err $f.Column' />
+      {{ else if eq $f.Kind "password" }}
+        <x-input :name="$f.Column" type="password" :label="$f.Label" :hint="$f.Hint" :required="$f.Required" :error='$.Err $f.Column' autocomplete="new-password" />
+      {{ else if eq $f.Kind "number" }}
+        <x-input :name="$f.Column" type="number" step="any" :label="$f.Label" :value="$f.Value" :required="$f.Required" :error='$.Err $f.Column' />
+      {{ else if eq $f.Kind "email" }}
+        <x-input :name="$f.Column" type="email" :label="$f.Label" :value="$f.Value" :required="$f.Required" :error='$.Err $f.Column' />
+      {{ else }}
+        <x-input :name="$f.Column" type="text" :label="$f.Label" :value="$f.Value" :required="$f.Required" :error='$.Err $f.Column' />
+      {{ end }}
+    </x-map>
+
+    <div class="flex justify-end gap-2 pt-2">
+      <x-button href="{{ .Prefix }}/{{ .Resource.Slug }}" variant="outline">Cancelar</x-button>
+      <x-button type="submit">Guardar</x-button>
+    </div>
+  </x-form>
+</section>

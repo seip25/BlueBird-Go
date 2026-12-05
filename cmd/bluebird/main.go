@@ -56,7 +56,11 @@ var forwarded = map[string]string{
 
 func init() {
 	commands = map[string]command{
-		"new":             {"Create a new project: new <name> [--module path] [--local ../bluebird-go]", cmdNew},
+		"new":             {"Create a new project: new <name> [--template web|minimal|api] [--module path] [--local ../bluebird-go]", cmdNew},
+		"make:auth":       {"Add auth + 2FA models, handlers, pages and routes to the project", cmdMakeAuth},
+		"make:admin":      {"Mount automatic /admin panel for registered models", cmdMakeAdmin},
+		"make:component":  {"Create a component: make:component alert-box", cmdMakeComponent},
+		"make:layout":     {"Create a layout: make:layout admin", cmdMakeLayout},
 		"make:model":      {"Create a model: make:model Post [--soft] [--uuid]", cmdMakeModel},
 		"make:handler":    {"Create a handler: make:handler Contact", cmdMakeHandler},
 		"make:middleware": {"Create a middleware: make:middleware Audit", cmdMakeMiddleware},
@@ -66,9 +70,9 @@ func init() {
 		"dev":             {"Run with live reload (rebuilds on .go changes)", cmdDev},
 		"css":             {"Tailwind standalone: css build | css watch", cmdCSS},
 		"build":           {"Build the binary: build [--os linux --arch amd64] [--all] [--desktop] [--out dist]", cmdBuild},
-		"deploy:init":     {"Interactive: generate deploy/ (systemd, nginx|caddy, certbot, scripts)", cmdDeployInit},
-		"deploy":          {"Build and deploy to the server (deploy/deploy.sh)", cmdDeploy},
-		"deploy:rollback": {"Go back to the previous release (deploy/rollback.sh)", cmdRollback},
+		"deploy:init":     {"Interactive Y/N wizard: generate deploy/ (local or SSH, systemd, nginx|caddy, certbot)", cmdDeployInit},
+		"deploy":          {"Build linux binary and deploy via SSH or locally (--setup, --setup-only)", cmdDeploy},
+		"deploy:rollback": {"Roll back to the previous release on the server", cmdRollback},
 		"version":         {"Show the CLI version", func([]string) error { fmt.Println("bluebird", cliVersion()); return nil }},
 		"help":            {"Show this help", func([]string) error { help(); return nil }},
 	}

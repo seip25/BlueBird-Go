@@ -1,18 +1,46 @@
 package handlers
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"html/template"
+	"net/http"
+	"net/url"
 	"strings"
+	"time"
 
 	bluebird "github.com/seip25/bluebird-go"
 	"github.com/seip25/bluebird-go/auth"
+	"github.com/seip25/bluebird-go/config"
 	"github.com/seip25/bluebird-go/hash"
+	"github.com/seip25/bluebird-go/mail"
 	"github.com/seip25/bluebird-go/model"
+	"github.com/seip25/bluebird-go/otp"
 	"github.com/seip25/bluebird-go/render"
 	"github.com/seip25/bluebird-go/validate"
 
 	"[[.Module]]/app/models"
 )
+
+const (
+	twoFactorPendingCookie = "bb_2fa"
+	twoFactorSetupCookie   = "bb_2fa_setup"
+)
+
+type twoFactorPending struct {
+	UID  int64  `json:"uid"`
+	Exp  int64  `json:"exp"`
+	From string `json:"from"`
+}
+
+type twoFactorSetup struct {
+	UID    int64  `json:"uid"`
+	Secret string `json:"secret"`
+	Exp    int64  `json:"exp"`
+}
 
 type loginInput struct {
 	Email    string `json:"email" validate:"trim,lower,required,email" label:"Email"`
@@ -27,12 +55,33 @@ type registerInput struct {
 	Confirm  string `json:"password_confirmation" validate:"required,match=Password" label:"Confirmación"`
 }
 
+type twoFactorInput struct {
+	Code string `json:"code" validate:"trim,required" label:"Código"`
+}
+
+type forgotPasswordInput struct {
+	Email string `json:"email" validate:"trim,lower,required,email" label:"Email"`
+}
+
+type resetPasswordInput struct {
+	Token    string `json:"token" validate:"required" label:"Token"`
+	Password string `json:"password" validate:"required,password" label:"Contraseña"`
+	Confirm  string `json:"password_confirmation" validate:"required,match=Password" label:"Confirmación"`
+}
+
+type passwordResetToken struct {
+	UID    int64  `json:"uid"`
+	Email  string `json:"email"`
+	PwdSig string `json:"ps"`
+	Exp    int64  `json:"exp"`
+}
+
 // LoginPage shows the login form.
 func LoginPage(c *bluebird.Ctx) error {
 	return c.Render("login", bluebird.M{"from": c.Query("from")}, render.Title("auth.login"), render.NoIndex())
 }
 
-// Login checks the credentials and starts a session.
+// Login checks the credentials and starts a session (or redirects to 2FA).
 func Login(c *bluebird.Ctx) error {
 	in, err := bluebird.Bind[loginInput](c)
 	if err != nil {
@@ -49,10 +98,207 @@ func Login(c *bluebird.Ctx) error {
 		user.Password = in.Password
 		_ = model.Update(c, &user, "password")
 	}
+	if user.TOTPEnabled {
+		tok, err := auth.Encrypt(twoFactorPending{
+			UID:  user.ID,
+			Exp:  time.Now().Add(5 * time.Minute).Unix(),
+			From: safeRedirect(in.From, "/dashboard"),
+		})
+		if err != nil {
+			return err
+		}
+		c.SetCookie(&http.Cookie{
+			Name:     twoFactorPendingCookie,
+			Value:    tok,
+			MaxAge:   300,
+			HttpOnly: true,
+			Secure:   config.SecureCookies(),
+			SameSite: http.SameSiteLaxMode,
+		})
+		return c.Redirect("/login/2fa")
+	}
 	if _, err := c.Login(auth.Identity{ID: user.ID, Name: user.Name, Email: user.Email, Role: user.Role}); err != nil {
 		return err
 	}
 	return c.Redirect(safeRedirect(in.From, "/dashboard"))
+}
+
+// TwoFactorPage shows the 2FA verification form during login.
+func TwoFactorPage(c *bluebird.Ctx) error {
+	if _, ok := readPending2FA(c); !ok {
+		return c.Redirect("/login")
+	}
+	return c.Render("two-factor", nil, render.Title("auth.2fa.title"), render.NoIndex())
+}
+
+// TwoFactor verifies the TOTP or recovery code and completes login.
+func TwoFactor(c *bluebird.Ctx) error {
+	pending, ok := readPending2FA(c)
+	if !ok {
+		return c.Redirect("/login")
+	}
+	in, err := bluebird.Bind[twoFactorInput](c)
+	if err != nil {
+		return c.FormError("two-factor", err, nil, render.Title("auth.2fa.title"))
+	}
+	user, err := model.Query[models.User](c).WithHidden().WhereEq("id", pending.UID).First()
+	if err != nil {
+		if errors.Is(err, model.ErrNotFound) {
+			clearCookie(c, twoFactorPendingCookie)
+			return c.Redirect("/login")
+		}
+		return err
+	}
+	if !user.Active || !user.TOTPEnabled {
+		clearCookie(c, twoFactorPendingCookie)
+		return c.Redirect("/login")
+	}
+
+	code := strings.ToLower(strings.TrimSpace(in.Code))
+	verified := false
+	if isSixDigits(code) {
+		secret, err := otp.OpenSecret(user.TOTPSecret)
+		if err == nil {
+			if step, ok := otp.Verify(secret, code, time.Now(), user.TOTPLastStep); ok {
+				user.TOTPLastStep = step
+				_ = model.Update(c, &user, "totp_last_step")
+				verified = true
+			}
+		}
+	} else if user.RecoveryCodes != "" {
+		var hashes []string
+		if json.Unmarshal([]byte(user.RecoveryCodes), &hashes) == nil {
+			if rem, ok := otp.CheckRecovery(code, hashes); ok {
+				if b, err := json.Marshal(rem); err == nil {
+					user.RecoveryCodes = string(b)
+					_ = model.Update(c, &user, "recovery_codes")
+				}
+				verified = true
+			}
+		}
+	}
+	if !verified {
+		return c.FormError("two-factor", validate.New("code", c.T("auth.2fa.invalid")), nil, render.Title("auth.2fa.title"))
+	}
+	clearCookie(c, twoFactorPendingCookie)
+	if _, err := c.Login(auth.Identity{ID: user.ID, Name: user.Name, Email: user.Email, Role: user.Role}); err != nil {
+		return err
+	}
+	return c.Redirect(safeRedirect(pending.From, "/dashboard"))
+}
+
+// TwoFactorSettings shows the account 2FA setup or disable page.
+func TwoFactorSettings(c *bluebird.Ctx) error {
+	user, err := model.Find[models.User](c, c.User().ID)
+	if err != nil {
+		return err
+	}
+	if user.TOTPEnabled {
+		return c.Render("account-2fa", bluebird.M{"enabled": true}, render.Title("auth.2fa.settings"), render.NoIndex())
+	}
+	secret, err := getOrCreateSetupSecret(c, user.ID)
+	if err != nil {
+		return err
+	}
+	qrURI, err := buildSetupQR(user.Email, secret)
+	if err != nil {
+		return err
+	}
+	return c.Render("account-2fa", bluebird.M{
+		"enabled": false,
+		"secret":  secret,
+		"qr":      template.URL(qrURI),
+	}, render.Title("auth.2fa.settings"), render.NoIndex())
+}
+
+// EnableTwoFactor verifies the initial code, enables 2FA and displays recovery codes once.
+func EnableTwoFactor(c *bluebird.Ctx) error {
+	uid := c.User().ID
+	user, err := model.Query[models.User](c).WithHidden().WhereEq("id", uid).First()
+	if err != nil {
+		return err
+	}
+	if user.TOTPEnabled {
+		return c.Redirect("/account/2fa")
+	}
+	secret, ok := readSetupSecret(c, uid)
+	if !ok {
+		return c.Redirect("/account/2fa")
+	}
+	in, err := bluebird.Bind[twoFactorInput](c)
+	if err != nil {
+		qrURI, _ := buildSetupQR(user.Email, secret)
+		return c.FormError("account-2fa", err, bluebird.M{
+			"enabled": false,
+			"secret":  secret,
+			"qr":      template.URL(qrURI),
+		}, render.Title("auth.2fa.settings"))
+	}
+	step, valid := otp.Verify(secret, in.Code, time.Now(), 0)
+	if !valid {
+		qrURI, _ := buildSetupQR(user.Email, secret)
+		return c.FormError("account-2fa", validate.New("code", c.T("auth.2fa.invalid")), bluebird.M{
+			"enabled": false,
+			"secret":  secret,
+			"qr":      template.URL(qrURI),
+		}, render.Title("auth.2fa.settings"))
+	}
+	sealed, err := otp.SealSecret(secret)
+	if err != nil {
+		return err
+	}
+	plainCodes := otp.RecoveryCodes(8)
+	hashes, err := otp.HashRecovery(plainCodes)
+	if err != nil {
+		return err
+	}
+	hashesJSON, err := json.Marshal(hashes)
+	if err != nil {
+		return err
+	}
+	user.TOTPSecret = sealed
+	user.TOTPEnabled = true
+	user.TOTPLastStep = step
+	user.RecoveryCodes = string(hashesJSON)
+	if err := model.Update(c, &user, "totp_secret", "totp_enabled", "totp_last_step", "recovery_codes"); err != nil {
+		return err
+	}
+	clearCookie(c, twoFactorSetupCookie)
+	return c.Render("account-2fa", bluebird.M{
+		"enabled":       true,
+		"justEnabled":   true,
+		"recoveryCodes": plainCodes,
+	}, render.Title("auth.2fa.settings"), render.NoIndex())
+}
+
+// DisableTwoFactor disables 2FA after verifying the current TOTP code.
+func DisableTwoFactor(c *bluebird.Ctx) error {
+	user, err := model.Query[models.User](c).WithHidden().WhereEq("id", c.User().ID).First()
+	if err != nil {
+		return err
+	}
+	if !user.TOTPEnabled {
+		return c.Redirect("/account/2fa")
+	}
+	in, err := bluebird.Bind[twoFactorInput](c)
+	if err != nil {
+		return c.FormError("account-2fa", err, bluebird.M{"enabled": true}, render.Title("auth.2fa.settings"))
+	}
+	secret, err := otp.OpenSecret(user.TOTPSecret)
+	if err != nil {
+		return err
+	}
+	if _, valid := otp.Verify(secret, in.Code, time.Now(), user.TOTPLastStep); !valid {
+		return c.FormError("account-2fa", validate.New("code", c.T("auth.2fa.invalid")), bluebird.M{"enabled": true}, render.Title("auth.2fa.settings"))
+	}
+	user.TOTPSecret = ""
+	user.TOTPEnabled = false
+	user.TOTPLastStep = 0
+	user.RecoveryCodes = ""
+	if err := model.Update(c, &user, "totp_secret", "totp_enabled", "totp_last_step", "recovery_codes"); err != nil {
+		return err
+	}
+	return c.Redirect("/account/2fa")
 }
 
 // RegisterPage shows the sign up form.
@@ -85,6 +331,171 @@ func Register(c *bluebird.Ctx) error {
 func Logout(c *bluebird.Ctx) error {
 	c.Logout()
 	return c.Redirect("/")
+}
+
+// ForgotPasswordPage shows the password reset request form.
+func ForgotPasswordPage(c *bluebird.Ctx) error {
+	return c.Render("forgot-password", nil, render.Title("auth.forgot.title"), render.NoIndex())
+}
+
+// ForgotPassword sends a password reset link when the email belongs to an active user.
+func ForgotPassword(c *bluebird.Ctx) error {
+	in, err := bluebird.Bind[forgotPasswordInput](c)
+	if err != nil {
+		return c.FormError("forgot-password", err, bluebird.M{"Old": in}, render.Title("auth.forgot.title"))
+	}
+	user, err := model.Query[models.User](c).WithHidden().WhereEq("email", in.Email).First()
+	if err != nil && !errors.Is(err, model.ErrNotFound) {
+		return err
+	}
+	if err == nil && user.Active {
+		tok, err := auth.Encrypt(passwordResetToken{
+			UID:    user.ID,
+			Email:  user.Email,
+			PwdSig: pwdSig(user.Password),
+			Exp:    time.Now().Add(30 * time.Minute).Unix(),
+		})
+		if err != nil {
+			return err
+		}
+		link := strings.TrimRight(config.AppURL(), "/") + "/reset-password?token=" + url.QueryEscape(tok)
+		appTitle := config.Get("APP_TITLE", config.AppName())
+		msg := mail.Message{
+			To:      []string{user.Email},
+			Subject: fmt.Sprintf("%s — %s", appTitle, c.T("auth.reset.title")),
+			Text:    fmt.Sprintf("%s\n\n%s\n", c.T("auth.forgot.email_body"), link),
+			HTML:    fmt.Sprintf("<p>%s</p><p><a href=%q>%s</a></p>", template.HTMLEscapeString(c.T("auth.forgot.email_body")), link, template.HTMLEscapeString(c.T("auth.reset.submit"))),
+		}
+		if err := mail.Default().Send(c, msg); err != nil {
+			return err
+		}
+	}
+	c.Flash(c.T("auth.forgot.sent"), "success")
+	return c.Redirect("/forgot-password")
+}
+
+// ResetPasswordPage renders the password reset form if token is valid.
+func ResetPasswordPage(c *bluebird.Ctx) error {
+	tok := c.Query("token")
+	if _, ok := verifyResetToken(c, tok); !ok {
+		return c.Render("reset-password", bluebird.M{"invalid": true}, render.Title("auth.reset.title"), render.NoIndex())
+	}
+	return c.Render("reset-password", bluebird.M{"token": tok}, render.Title("auth.reset.title"), render.NoIndex())
+}
+
+// ResetPassword updates the password when the reset token is valid.
+func ResetPassword(c *bluebird.Ctx) error {
+	in, err := bluebird.Bind[resetPasswordInput](c)
+	if err != nil {
+		return c.FormError("reset-password", err, bluebird.M{"token": in.Token}, render.Title("auth.reset.title"))
+	}
+	user, ok := verifyResetToken(c, in.Token)
+	if !ok {
+		return c.FormError("reset-password", validate.New("password", c.T("auth.reset.invalid")), bluebird.M{"invalid": true}, render.Title("auth.reset.title"))
+	}
+	user.Password = in.Password
+	if err := model.Update(c, &user, "password"); err != nil {
+		return err
+	}
+	c.Flash(c.T("auth.reset.done"), "success")
+	return c.Redirect("/login")
+}
+
+func verifyResetToken(c *bluebird.Ctx, raw string) (models.User, bool) {
+	if raw == "" {
+		return models.User{}, false
+	}
+	var tok passwordResetToken
+	if err := auth.Decrypt(raw, &tok); err != nil || tok.UID == 0 || time.Now().Unix() > tok.Exp {
+		return models.User{}, false
+	}
+	user, err := model.Query[models.User](c).WithHidden().WhereEq("id", tok.UID).First()
+	if err != nil || !user.Active || user.Email != tok.Email || pwdSig(user.Password) != tok.PwdSig {
+		return models.User{}, false
+	}
+	return user, true
+}
+
+func pwdSig(hashed string) string {
+	sum := sha256.Sum256([]byte(hashed))
+	return hex.EncodeToString(sum[:8])
+}
+
+func readPending2FA(c *bluebird.Ctx) (twoFactorPending, bool) {
+	tok := c.Cookie(twoFactorPendingCookie)
+	if tok == "" {
+		return twoFactorPending{}, false
+	}
+	var p twoFactorPending
+	if err := auth.Decrypt(tok, &p); err != nil || p.UID == 0 || time.Now().Unix() > p.Exp {
+		return twoFactorPending{}, false
+	}
+	return p, true
+}
+
+func readSetupSecret(c *bluebird.Ctx, uid int64) (string, bool) {
+	tok := c.Cookie(twoFactorSetupCookie)
+	if tok == "" {
+		return "", false
+	}
+	var s twoFactorSetup
+	if err := auth.Decrypt(tok, &s); err != nil || s.UID != uid || s.Secret == "" || time.Now().Unix() > s.Exp {
+		return "", false
+	}
+	return s.Secret, true
+}
+
+func getOrCreateSetupSecret(c *bluebird.Ctx, uid int64) (string, error) {
+	if secret, ok := readSetupSecret(c, uid); ok {
+		return secret, nil
+	}
+	secret := otp.GenerateSecret()
+	tok, err := auth.Encrypt(twoFactorSetup{
+		UID:    uid,
+		Secret: secret,
+		Exp:    time.Now().Add(10 * time.Minute).Unix(),
+	})
+	if err != nil {
+		return "", err
+	}
+	c.SetCookie(&http.Cookie{
+		Name:     twoFactorSetupCookie,
+		Value:    tok,
+		MaxAge:   600,
+		HttpOnly: true,
+		Secure:   config.SecureCookies(),
+		SameSite: http.SameSiteLaxMode,
+	})
+	return secret, nil
+}
+
+func buildSetupQR(email, secret string) (string, error) {
+	issuer := config.Get("APP_TITLE", config.AppName())
+	return otp.QRDataURI(otp.URI(issuer, email, secret))
+}
+
+func clearCookie(c *bluebird.Ctx, name string) {
+	c.SetCookie(&http.Cookie{
+		Name:     name,
+		Value:    "",
+		MaxAge:   -1,
+		Expires:  time.Unix(0, 0),
+		HttpOnly: true,
+		Secure:   config.SecureCookies(),
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
+func isSixDigits(s string) bool {
+	if len(s) != 6 {
+		return false
+	}
+	for i := 0; i < 6; i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // safeRedirect only allows local paths (prevents open redirects).

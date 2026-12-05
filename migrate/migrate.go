@@ -90,6 +90,8 @@ type Migrator struct {
 	SeedsDir      string // default "database/seeds"
 	Table         string // default "_bluebird_migrations"
 	SeedsTable    string // default "_bluebird_seeds"
+	BackupDir     string // if set on SQLite with already-applied migrations, writes a hot backup before Up()
+	BackupKeep    int    // max pre-migrate backups retained (default 10)
 	Log           func(format string, args ...any)
 }
 
@@ -252,9 +254,14 @@ func (m *Migrator) Up(ctx context.Context) ([]string, error) {
 	if len(pending) == 0 {
 		return nil, nil
 	}
-	_, batch, err := m.applied(ctx)
+	done, batch, err := m.applied(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if m.BackupDir != "" && len(done) > 0 && m.DB.Dialect() == db.SQLite {
+		if err := m.preMigrateBackup(ctx); err != nil {
+			return nil, fmt.Errorf("migrate: pre-migrate backup: %w", err)
+		}
 	}
 	batch++
 	var names []string
@@ -278,6 +285,34 @@ func (m *Migrator) Up(ctx context.Context) ([]string, error) {
 		names = append(names, mig.Name)
 	}
 	return names, nil
+}
+
+func (m *Migrator) preMigrateBackup(ctx context.Context) error {
+	base := filepath.Join(m.BackupDir, "pre-migrate-"+time.Now().Format("20060102-150405.000"))
+	file := base + ".db"
+	for i := 1; ; i++ {
+		if _, err := os.Stat(file); os.IsNotExist(err) {
+			break
+		}
+		file = fmt.Sprintf("%s-%d.db", base, i)
+	}
+	if err := m.DB.BackupTo(ctx, file); err != nil {
+		return err
+	}
+	m.logf("Backup: %s", file)
+
+	keep := m.BackupKeep
+	if keep <= 0 {
+		keep = 10
+	}
+	matches, err := filepath.Glob(filepath.Join(m.BackupDir, "pre-migrate-*.db"))
+	if err == nil && len(matches) > keep {
+		sort.Strings(matches)
+		for _, old := range matches[:len(matches)-keep] {
+			_ = os.Remove(old)
+		}
+	}
+	return nil
 }
 
 // Rollback reverts the last `steps` batches (default 1).

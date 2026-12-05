@@ -128,6 +128,9 @@ func (e *Engine) funcs() template.FuncMap {
 		"appName":   func() string { return config.Get("APP_TITLE", config.AppName()) },
 		"datatable": datatable,
 		"carousel":  carousel,
+		"xrender": func(name string, data any) (template.HTML, error) {
+			return "", fmt.Errorf("render: xrender %q called outside compiled template", name)
+		},
 	}
 	for k, v := range e.cfg.Funcs {
 		f[k] = v

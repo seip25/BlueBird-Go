@@ -86,6 +86,10 @@ func (a *App) Migrator() *migrate.Migrator {
 	}
 	m := migrate.New(d, a.FS)
 	m.Log = func(format string, args ...any) { fmt.Printf(format+"\n", args...) }
+	if d != nil && d.Dialect() == db.SQLite && config.Bool("MIGRATE_BACKUP", true) {
+		m.BackupDir = config.Path("storage", "backups", "pre_migrate")
+		m.BackupKeep = config.Int("MIGRATE_BACKUP_KEEP", 10)
+	}
 	return m
 }
 

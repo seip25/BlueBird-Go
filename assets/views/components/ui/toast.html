@@ -1,0 +1,15 @@
+{{/*
+  Dispara un toast vía bluebird.js al cargar o navegar por SPA.
+  <x-toast type="success" title="Guardado">Los cambios se aplicaron.</x-toast>
+  type: info | success | warning | danger | error
+  position: bottom-right | bottom-left | top-right | top-left | top-center | bottom-center
+*/}}
+{{ define "ui/toast" }}{{ $desc := or .slot .description .text }}{{ $title := or .title "" }}
+{{ if or $title $desc }}
+<div hidden data-bb-toast
+  data-type="{{ or .type "info" }}"
+  {{ if $title }}data-title="{{ $title }}"{{ if $desc }} data-description="{{ $desc }}"{{ end }}{{ else }}data-title="{{ $desc }}"{{ end }}
+  {{ with .position }}data-position="{{ . }}"{{ end }}
+  {{ with .duration }}data-duration="{{ . }}"{{ end }}></div>
+{{ end }}
+{{ end }}

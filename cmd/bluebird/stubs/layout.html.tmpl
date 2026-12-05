@@ -1,0 +1,18 @@
+{{/*
+  Layout "[[.Snake]]".
+  Usalo en una página con: {{/* layout: [[.Snake]] */}}
+*/}}
+<!DOCTYPE html>
+<html lang="{{ .Page.Lang }}"{{ if eq .Page.Theme "dark" }} class="dark" data-theme="dark"{{ else if eq .Page.Theme "light" }} data-theme="light"{{ end }}>
+<head>
+  {{ template "bluebird/meta" . }}
+  {{ tailwind }}
+  {{ block "head" . }}{{ end }}
+</head>
+<body data-layout="{{ .Layout }}" class="min-h-screen flex flex-col bg-slate-50 text-slate-900 antialiased dark:bg-slate-950 dark:text-slate-100 {{ .Page.BodyClass }}">
+  {{ block "header" . }}{{ end }}
+  <main data-bb-outlet class="flex-1"><x-map :items=".Flashes" as="fl"><x-toast :type="$fl.Type" :title="$fl.Title" :description="$fl.Message" /></x-map>{{ template "content" . }}{{ block "scripts" . }}{{ end }}</main>
+  {{ block "footer" . }}{{ end }}
+  {{ bluebird }}
+</body>
+</html>

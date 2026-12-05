@@ -1,11 +1,13 @@
 {{/*
-  {{ template "ui/tabs" (dict "tabs" (list (dict "id" "perfil" "label" "Perfil" "body" (safe "…") "active" true) (dict "id" "pagos" "label" "Pagos" "body" (safe "…")))) }}
+  <x-tabs :tabs='list (dict "id" "perfil" "label" "Perfil" "body" (safe "…") "active" true) (dict "id" "pagos" "label" "Pagos" "body" (safe "…"))' />
 */}}
 {{ define "ui/tabs" }}
 <div class="tabs {{ .class }}">
+  {{ if .slot }}{{ .slot }}{{ else }}
   <div class="flex gap-1 border-b border-slate-200 dark:border-slate-800" role="tablist">
     {{ range .tabs }}<button type="button" role="tab" class="tab-trigger -mb-px border-b-2 px-4 py-2 text-sm font-medium {{ if .active }}active border-blue-600 text-blue-600{{ else }}border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200{{ end }}" data-tab-target="{{ .id }}">{{ .label }}</button>{{ end }}
   </div>
   {{ range .tabs }}<div id="{{ .id }}" role="tabpanel" class="tab-content py-4 {{ if .active }}active block{{ else }}hidden{{ end }}">{{ .body }}</div>{{ end }}
+  {{ end }}
 </div>
 {{ end }}

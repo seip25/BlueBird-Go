@@ -31,6 +31,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 // Extensions recognized as templates.
@@ -62,6 +63,7 @@ type Engine struct {
 	pages  map[string]*compiled
 	assets sync.Map // path → versioned URL
 	bufs   sync.Pool
+	cache  atomic.Bool
 }
 
 type compiled struct {
@@ -79,9 +81,13 @@ func New(cfg Config) *Engine {
 		cfg.DevReloadPath = "/_bb/dev-reload"
 	}
 	e := &Engine{cfg: cfg, pages: map[string]*compiled{}}
+	e.cache.Store(!cfg.Debug)
 	e.bufs.New = func() any { return new(bytes.Buffer) }
 	return e
 }
+
+// SetCache enables or disables template and asset URL caching.
+func (e *Engine) SetCache(enabled bool) { e.cache.Store(enabled) }
 
 // Debug reports whether the engine is in debug mode.
 func (e *Engine) Debug() bool { return e.cfg.Debug }
@@ -124,11 +130,20 @@ func isTemplate(name string) bool {
 
 func stripExt(name string) string { return strings.TrimSuffix(name, path.Ext(name)) }
 
+var defineNameRe = regexp.MustCompile(`\{\{-?\s*define\s+"([^"]+)"\s*-?\}\}`)
+
+type baseFile struct {
+	name string
+	path string
+	src  string
+}
+
 // loadBase parses layouts, components and partials: every template file that
 // is not under pages/ or errors/. Lower priority sources are parsed first so
 // the project overrides the framework.
 func (e *Engine) loadBase() (*template.Template, error) {
-	root := template.New("bluebird").Funcs(e.funcs())
+	var files []baseFile
+	known := map[string]bool{}
 	for i := len(e.cfg.Sources) - 1; i >= 0; i-- {
 		src := e.cfg.Sources[i]
 		if src == nil {
@@ -154,20 +169,35 @@ func (e *Engine) loadBase() (*template.Template, error) {
 			if err != nil {
 				return err
 			}
-			if _, err := root.New(stripExt(p)).Parse(string(data)); err != nil {
-				return fmt.Errorf("render: %s: %w", p, err)
+			s := string(data)
+			name := stripExt(p)
+			known[name] = true
+			for _, m := range defineNameRe.FindAllStringSubmatch(s, -1) {
+				known[m[1]] = true
 			}
+			files = append(files, baseFile{name: name, path: p, src: s})
 			return nil
 		})
 		if err != nil {
 			return nil, err
 		}
 	}
+
+	root := template.New("bluebird").Funcs(e.funcs())
+	for _, f := range files {
+		compiled, err := compileXTags(f.src, f.path, func(n string) bool { return known[n] })
+		if err != nil {
+			return nil, fmt.Errorf("render: %s: %w", f.path, err)
+		}
+		if _, err := root.New(f.name).Parse(compiled); err != nil {
+			return nil, fmt.Errorf("render: %s: %w", f.path, err)
+		}
+	}
 	return root, nil
 }
 
 func (e *Engine) getBase() (*template.Template, error) {
-	if !e.cfg.Debug {
+	if e.cache.Load() {
 		e.mu.RLock()
 		b := e.base
 		e.mu.RUnlock()
@@ -179,7 +209,7 @@ func (e *Engine) getBase() (*template.Template, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !e.cfg.Debug {
+	if e.cache.Load() {
 		e.mu.Lock()
 		e.base = b
 		e.mu.Unlock()
@@ -229,7 +259,7 @@ var (
 )
 
 func (e *Engine) compile(name string) (*compiled, error) {
-	if !e.cfg.Debug {
+	if e.cache.Load() {
 		e.mu.RLock()
 		c := e.pages[name]
 		e.mu.RUnlock()
@@ -259,11 +289,24 @@ func (e *Engine) compile(name string) (*compiled, error) {
 	if fullDocRe.MatchString(src) {
 		c.layout, c.fullPage = "", true
 	}
-	if _, err := t.New("content").Parse(src); err != nil {
+	compiledSrc, err := compileXTags(src, file, func(n string) bool { return t.Lookup(n) != nil })
+	if err != nil {
+		return nil, fmt.Errorf("render: %s: %w", file, err)
+	}
+	t.Funcs(template.FuncMap{
+		"xrender": func(tname string, data any) (template.HTML, error) {
+			var b bytes.Buffer
+			if err := t.ExecuteTemplate(&b, tname, data); err != nil {
+				return "", err
+			}
+			return template.HTML(b.String()), nil
+		},
+	})
+	if _, err := t.New("content").Parse(compiledSrc); err != nil {
 		return nil, fmt.Errorf("render: %s: %w", file, err)
 	}
 	c.tmpl = t
-	if !e.cfg.Debug {
+	if e.cache.Load() {
 		e.mu.Lock()
 		e.pages[name] = c
 		e.mu.Unlock()
@@ -381,7 +424,7 @@ func (e *Engine) AssetURL(p string) string {
 	if strings.HasPrefix(p, "http://") || strings.HasPrefix(p, "https://") || strings.HasPrefix(p, "//") || strings.HasPrefix(p, "data:") {
 		return p
 	}
-	if !e.cfg.Debug {
+	if e.cache.Load() {
 		if v, ok := e.assets.Load(clean); ok {
 			return v.(string)
 		}
@@ -395,7 +438,7 @@ func (e *Engine) AssetURL(p string) string {
 			url += "?v=" + hex.EncodeToString(h.Sum(nil))[:10]
 		}
 	}
-	if !e.cfg.Debug {
+	if e.cache.Load() {
 		e.assets.Store(clean, url)
 	}
 	return url

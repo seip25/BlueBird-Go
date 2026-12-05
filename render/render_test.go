@@ -1,12 +1,18 @@
 package render
 
 import (
+	"bufio"
+	"context"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
+	"time"
 )
 
 func TestFormatNumAndMoney(t *testing.T) {
@@ -115,5 +121,203 @@ func TestSafeNumericTemplateHelpers(t *testing.T) {
 	}
 	if !strings.Contains(rec2.Body.String(), `data-theme="light"`) {
 		t.Errorf("expected data-theme=light override, got:\n%s", rec2.Body.String())
+	}
+}
+
+func TestEngineXTagsIntegration(t *testing.T) {
+	fsys := fstest.MapFS{
+		"components/ui/button.html": {Data: []byte(`{{ define "ui/button" }}{{ if .href }}<a href="{{ .href }}" class="btn-{{ or .variant "primary" }}">{{ or .slot .text }}</a>{{ else }}<button class="btn-{{ or .variant "primary" }}">{{ or .slot .text }}</button>{{ end }}{{ end }}`)},
+		"components/ui/card.html":   {Data: []byte(`{{ define "ui/card" }}<div class="card"><h3>{{ .title }}</h3><div class="body">{{ or .slot .body }}</div>{{ with .footer }}<footer>{{ . }}</footer>{{ end }}</div>{{ end }}`)},
+		"components/nav.html":       {Data: []byte(`<nav><x-button variant="nav">Home</x-button></nav>`)},
+		"components/foo.html":       {Data: []byte(`<span class="foo">{{ .label }}:{{ .idx }}-{{ .slot }}</span>`)},
+		"layouts/base.html":         {Data: []byte(`<!DOCTYPE html><html><body><x-component.nav />{{ template "content" . }}</body></html>`)},
+		"pages/demo.html": {Data: []byte(strings.Join([]string{
+			`<x-card title="Users">`,
+			`  <x-map :items=".Users" as="u" index="i">`,
+			`    <x-foo :label="$u.Role" :idx="$i">{{ .Name }}</x-foo><span>{{ $u.Name }}</span>`,
+			`  <x-empty><p>None</p></x-empty>`,
+			`  </x-map>`,
+			`  <x-slot name="footer"><x-button variant="save">Save</x-button></x-slot>`,
+			`</x-card>`,
+			`<x-button href="/users/{{ .ID }}?q=100%20">Ver</x-button>`,
+			`<x-datatable :rows=".Users" columns="Name:Nombre" id="dt-users" />`,
+		}, "\n"))},
+		"pages/empty.html": {Data: []byte(`<x-map :items=".Users" as="u"><p>{{ $u.Name }}</p><x-empty><p>EmptyList</p></x-empty></x-map>`)},
+		"pages/bad.html": {Data: []byte("<x-card title=\"A\">\n<p>line2</p>\n</x-card>\n<p>{{ .Missing | noSuchFunc }}</p>")},
+	}
+	eng := New(Config{Sources: []fs.FS{fsys}})
+
+	type user struct {
+		Name string
+		Role string
+	}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	err := eng.Render(rec, req, "demo", map[string]any{
+		"ID":    42,
+		"Users": []user{{Name: "Ana", Role: "admin"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := rec.Body.String()
+	for _, want := range []string{
+		`<nav><button class="btn-nav">Home</button></nav>`,
+		`<h3>Users</h3>`,
+		`<span class="foo">admin:0-Ana</span>`,
+		`<footer><button class="btn-save">Save</button></footer>`,
+		`<a href="/users/42?q=100%20" class="btn-primary">Ver</a>`,
+		`id="dt-users"`,
+		`data-bb-datatable`,
+		`"Ana"`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("body missing %q:\n%s", want, body)
+		}
+	}
+
+	// Empty branch of x-map
+	rec2 := httptest.NewRecorder()
+	if err := eng.Render(rec2, req, "empty", map[string]any{"Users": []user{}}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(rec2.Body.String(), "<p>EmptyList</p>") {
+		t.Errorf("expected EmptyList, got:\n%s", rec2.Body.String())
+	}
+
+	// Line number preserved on template parse error after multi-line component
+	rec3 := httptest.NewRecorder()
+	err = eng.Render(rec3, req, "bad", nil)
+	if err == nil || !strings.Contains(err.Error(), ":4:") {
+		t.Errorf("expected parse error at line 4, got: %v", err)
+	}
+}
+
+func TestDebugCacheAndDevReload(t *testing.T) {
+	dir := t.TempDir()
+	mustWrite := func(rel, content string) {
+		t.Helper()
+		p := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mustWrite("layouts/base.html", `<!DOCTYPE html><html><body>{{ template "content" . }}</body></html>`)
+	mustWrite("pages/home.html", `<p>v1</p>`)
+
+	eng := New(Config{Sources: []fs.FS{os.DirFS(dir)}, Debug: true})
+	renderHome := func() (string, http.Header) {
+		rec := httptest.NewRecorder()
+		if err := eng.Render(rec, httptest.NewRequest(http.MethodGet, "/", nil), "home", nil); err != nil {
+			t.Fatal(err)
+		}
+		return rec.Body.String(), rec.Header()
+	}
+
+	// Default Debug: uncached (edits seen immediately).
+	b1, h1 := renderHome()
+	if !strings.Contains(b1, "<p>v1</p>") || !strings.Contains(b1, "/_bb/dev-reload") || h1.Get("Cache-Control") != "no-store" {
+		t.Fatalf("unexpected debug v1 render: hdr=%v body=%s", h1, b1)
+	}
+	mustWrite("pages/home.html", `<p>v2</p>`)
+	b2, _ := renderHome()
+	if !strings.Contains(b2, "<p>v2</p>") {
+		t.Fatalf("expected uncached v2, got: %s", b2)
+	}
+
+	// With SetCache(true): edits are cached until Reload().
+	eng.SetCache(true)
+	_, _ = renderHome() // prime cache with v2
+	mustWrite("pages/home.html", `<p>v3</p>`)
+	bCached, _ := renderHome()
+	if !strings.Contains(bCached, "<p>v2</p>") {
+		t.Fatalf("expected cached v2 before Reload, got: %s", bCached)
+	}
+	eng.Reload()
+	bReloaded, _ := renderHome()
+	if !strings.Contains(bReloaded, "<p>v3</p>") {
+		t.Fatalf("expected v3 after Reload, got: %s", bReloaded)
+	}
+}
+
+func TestDevReloadWatchAndStop(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "view.html")
+	if err := os.WriteFile(file, []byte("a"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var changed atomic.Int32
+	dr := NewDevReload(dir)
+	dr.Interval = 25 * time.Millisecond
+	dr.OnChange = func() { changed.Add(1) }
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	doneStart := make(chan struct{})
+	go func() {
+		dr.Start(ctx)
+		close(doneStart)
+	}()
+
+	srv := httptest.NewServer(dr)
+	defer srv.Close()
+
+	resp, err := http.Get(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+
+	lines := make(chan string, 16)
+	eof := make(chan error, 1)
+	go func() {
+		sc := bufio.NewScanner(resp.Body)
+		for sc.Scan() {
+			lines <- sc.Text()
+		}
+		eof <- sc.Err()
+	}()
+
+	// Wait for connected event.
+	select {
+	case l := <-lines:
+		if !strings.Contains(l, `"type":"connected"`) {
+			t.Fatalf("expected connected event, got %q", l)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for connected event")
+	}
+
+	// Modify file -> triggers OnChange and reload event.
+	if err := os.WriteFile(file, []byte("ab"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var sawReload bool
+	deadline := time.After(2 * time.Second)
+	for !sawReload {
+		select {
+		case l := <-lines:
+			if strings.Contains(l, `"type":"reload"`) {
+				sawReload = true
+			}
+		case <-deadline:
+			t.Fatal("timed out waiting for reload event")
+		}
+	}
+	if changed.Load() == 0 {
+		t.Fatal("expected OnChange callback to run")
+	}
+
+	// Cancelling ctx closes active SSE stream immediately.
+	cancel()
+	<-doneStart
+	select {
+	case <-eof:
+	case <-time.After(2 * time.Second):
+		t.Fatal("DevReload SSE stream did not close on Start context cancellation")
 	}
 }

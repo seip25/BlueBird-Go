@@ -1,6 +1,6 @@
 {{/*
-  {{ template "ui/card" (dict "title" "Pedidos" "description" "Últimos 30 días" "body" (safe "<p>…</p>")) }}
-  {{ template "ui/stat" (dict "label" "Ventas" "value" "$12.400" "delta" "+8%" "trend" "up") }}
+  <x-card title="Pedidos" description="Últimos 30 días"><p>…</p><x-slot name="footer">…</x-slot></x-card>
+  <x-stat label="Ventas" value="$12.400" delta="+8%" trend="up" />
 */}}
 {{ define "ui/card" }}
 <div class="rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900 {{ .class }}">
@@ -8,7 +8,7 @@
     {{ with .title }}<h3 class="font-semibold">{{ . }}</h3>{{ end }}
     {{ with .description }}<p class="mt-0.5 text-sm text-slate-500">{{ . }}</p>{{ end }}
   </div>{{ end }}
-  <div class="p-5">{{ .body }}</div>
+  <div class="p-5">{{ or .slot .body }}</div>
   {{ with .footer }}<div class="border-t border-slate-100 px-5 py-3 dark:border-slate-800">{{ . }}</div>{{ end }}
 </div>
 {{ end }}

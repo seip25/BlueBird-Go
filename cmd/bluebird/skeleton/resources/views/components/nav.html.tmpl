@@ -9,9 +9,9 @@
       {{ end }}
     </div>
     <div class="flex items-center gap-2">
-      {{ template "ui/theme-toggle" }}
+      <x-theme-toggle />
       {{ if .Auth }}
-        {{ template "ui/avatar" (dict "name" .User.Name) }}
+        <x-avatar :name=".User.Name" />
         <button type="button" data-action="/logout" data-method="POST" class="rounded-xl px-3 py-2 text-sm font-semibold hover:bg-slate-100 dark:hover:bg-slate-800">{{ .T "nav.logout" }}</button>
       {{ else }}
         <a href="/login" class="rounded-xl px-3 py-2 text-sm font-semibold hover:bg-slate-100 dark:hover:bg-slate-800">{{ .T "auth.login" }}</a>

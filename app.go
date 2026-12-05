@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -92,6 +93,8 @@ type App struct {
 	opts       options
 	csrfMu     sync.RWMutex
 	csrfExempt []string
+	startedAt  time.Time
+	metrics    appMetrics
 }
 
 type options struct {
@@ -218,11 +221,16 @@ func New(opts ...Option) *App {
 		commands:   map[string]*Command{},
 		opts:       o,
 		csrfExempt: append([]string{}, o.csrfSkipPrefixes...),
+		startedAt:  time.Now(),
 	}
 	a.Router = &Router{app: a}
 	a.Logger = o.logger
 	if a.Logger == nil {
-		a.Logger = newLogger(a.Debug)
+		l, closer := newLogger(a.Debug)
+		a.Logger = l
+		if closer != nil {
+			a.OnShutdown(func(context.Context) error { return closer.Close() })
+		}
 	}
 	if !o.noGlobalLogger {
 		slog.SetDefault(a.Logger)
@@ -251,6 +259,7 @@ func New(opts ...Option) *App {
 			"User":      auth.Current(r),
 			"CSRFToken": csrf.Token(r),
 			"Lang":      i18n.FromContext(r.Context()),
+			"Flashes":   FlashesFromContext(r.Context()),
 			"AppName":   config.Get("APP_TITLE", config.AppName()),
 			"AppURL":    config.AppURL(),
 			"Desktop":   config.IsDesktop(),
@@ -275,18 +284,18 @@ func New(opts ...Option) *App {
 			}
 			return a.isCSRFExemptPath(r.URL.Path)
 		}
-		a.Use(middleware.RequestID, middleware.Logger(a.Logger), middleware.Secure())
+		a.Use(middleware.RequestID, a.metricsMiddleware, middleware.Logger(a.Logger), middleware.Secure())
 		if config.Bool("GZIP", true) {
 			a.Use(middleware.Gzip)
 		}
-		a.Use(middleware.BodyLimit(config.Int64("MAX_BODY_SIZE", 32<<20)), csrf.Middleware(csrfOpts), auth.Middleware, i18n.Middleware)
+		a.Use(middleware.BodyLimit(config.Int64("MAX_BODY_SIZE", 32<<20)), csrf.Middleware(csrfOpts), auth.Middleware, flashMiddleware, i18n.Middleware)
 	}
 	a.registerInternal()
 	a.registerCommands()
 	return a
 }
 
-func newLogger(debug bool) *slog.Logger {
+func newLogger(debug bool) (*slog.Logger, io.Closer) {
 	level := slog.LevelInfo
 	switch strings.ToLower(config.Get("LOG_LEVEL")) {
 	case "debug":
@@ -299,19 +308,21 @@ func newLogger(debug bool) *slog.Logger {
 	if debug && config.Get("LOG_LEVEL") == "" {
 		level = slog.LevelDebug
 	}
+	var closer io.Closer
 	out := desktop.LogOutput()
 	if file := config.Get("LOG_FILE"); file != "" {
 		p := config.Path(file)
 		_ = os.MkdirAll(filepath.Dir(p), 0o755)
 		if f, err := os.OpenFile(p, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
 			out = f
+			closer = f
 		}
 	}
 	ho := &slog.HandlerOptions{Level: level}
 	if strings.ToLower(config.Get("LOG_FORMAT")) == "json" {
-		return slog.New(slog.NewJSONHandler(out, ho))
+		return slog.New(slog.NewJSONHandler(out, ho)), closer
 	}
-	return slog.New(slog.NewTextHandler(out, ho))
+	return slog.New(slog.NewTextHandler(out, ho)), closer
 }
 
 func dirExists(fsys fs.FS, dir string) bool {
@@ -342,6 +353,7 @@ func (a *App) registerInternal() {
 		w.WriteHeader(code)
 		_ = json.NewEncoder(w).Encode(map[string]any{"status": status, "version": Version})
 	})
+	a.mux.HandleFunc("GET /health/details", a.healthDetailsHandler)
 	prefix := upload.URLPrefix()
 	a.mux.Handle("GET "+prefix+"/{file...}", http.StripPrefix(prefix, upload.Handler()))
 	if a.Debug {

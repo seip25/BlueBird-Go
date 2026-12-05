@@ -1,0 +1,17 @@
+<section class="mx-auto max-w-6xl space-y-6">
+  <div>
+    <h1 class="text-3xl font-black tracking-tight">{{ .AdminName }}</h1>
+    <p class="mt-1 text-sm text-slate-500">Modelos registrados en el panel.</p>
+  </div>
+
+  <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+    <x-map :items=".Cards" as="card">
+      <a href="{{ $.Prefix }}/{{ $card.Slug }}" class="block transition hover:-translate-y-0.5">
+        <x-stat :label="$card.Title" :value="$card.Count" />
+      </a>
+    <x-empty>
+      <x-empty title="Sin modelos registrados" text="Registrá modelos con model.Register(&TuModelo{}) o pasalos en admin.Options{Models: ...}." />
+    </x-empty>
+    </x-map>
+  </div>
+</section>

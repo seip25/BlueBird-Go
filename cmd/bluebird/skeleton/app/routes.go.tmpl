@@ -17,12 +17,23 @@ func Routes(a *bluebird.App) {
 	guest := a.Group("", auth.Guest())
 	guest.Get("/login", handlers.LoginPage).Name("login")
 	guest.Post("/login", handlers.Login, ratelimit.PerIP(5, time.Minute))
+	guest.Get("/login/2fa", handlers.TwoFactorPage).Name("login.2fa")
+	guest.Post("/login/2fa", handlers.TwoFactor, ratelimit.PerIP(5, time.Minute))
 	guest.Get("/register", handlers.RegisterPage).Name("register")
 	guest.Post("/register", handlers.Register, ratelimit.PerIP(5, time.Minute))
+	guest.Get("/forgot-password", handlers.ForgotPasswordPage).Name("password.forgot")
+	guest.Post("/forgot-password", handlers.ForgotPassword, ratelimit.PerIP(3, time.Minute))
+	guest.Get("/reset-password", handlers.ResetPasswordPage).Name("password.reset")
+	guest.Post("/reset-password", handlers.ResetPassword, ratelimit.PerIP(5, time.Minute))
 	a.Post("/logout", handlers.Logout)
 
 	panel := a.Group("/dashboard", auth.Required())
 	panel.Get("", handlers.Dashboard).Name("dashboard")
+
+	account := a.Group("/account", auth.Required())
+	account.Get("/2fa", handlers.TwoFactorSettings).Name("account.2fa")
+	account.Post("/2fa/enable", handlers.EnableTwoFactor, ratelimit.PerIP(5, time.Minute))
+	account.Post("/2fa/disable", handlers.DisableTwoFactor, ratelimit.PerIP(5, time.Minute))
 
 	api := a.Group("/api", auth.Required())
 	api.Get("/users", handlers.UsersAPI, auth.Role("admin"))

@@ -5,21 +5,21 @@
     <p class="mx-auto mt-6 max-w-2xl text-lg text-slate-600 dark:text-slate-400">{{ .T "home.subtitle" }}</p>
     <div class="mt-10 flex flex-wrap justify-center gap-3">
       {{ if .Auth }}
-        {{ template "ui/button" (dict "text" (.T "nav.dashboard") "href" "/dashboard" "size" "lg") }}
+        <x-button href="/dashboard" size="lg">{{ .T "nav.dashboard" }}</x-button>
       {{ else }}
-        {{ template "ui/button" (dict "text" (.T "auth.register") "href" "/register" "size" "lg") }}
-        {{ template "ui/button" (dict "text" (.T "auth.login") "href" "/login" "size" "lg" "variant" "outline") }}
+        <x-button href="/register" size="lg">{{ .T "auth.register" }}</x-button>
+        <x-button href="/login" size="lg" variant="outline">{{ .T "auth.login" }}</x-button>
       {{ end }}
     </div>
   </div>
 </section>
 
 <section class="mx-auto grid max-w-6xl gap-6 px-4 pb-24 sm:grid-cols-3">
-  {{ range .features }}
+  <x-map :items=".features" as="f">
     <article class="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900">
-      <div class="text-3xl">{{ .icon }}</div>
-      <h2 class="mt-4 text-lg font-bold">{{ .title }}</h2>
-      <p class="mt-2 text-sm text-slate-600 dark:text-slate-400">{{ .text }}</p>
+      <div class="text-3xl">{{ $f.icon }}</div>
+      <h2 class="mt-4 text-lg font-bold">{{ $f.title }}</h2>
+      <p class="mt-2 text-sm text-slate-600 dark:text-slate-400">{{ $f.text }}</p>
     </article>
-  {{ end }}
+  </x-map>
 </section>

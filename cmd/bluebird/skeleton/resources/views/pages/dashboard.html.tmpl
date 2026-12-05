@@ -1,21 +1,24 @@
 <section class="mx-auto max-w-6xl space-y-8 px-4 py-10">
-  <div>
-    <h1 class="text-3xl font-black tracking-tight">{{ .T "dashboard.welcome" "name" .User.Name }}</h1>
-    <p class="mt-1 text-sm text-slate-500">{{ .T "dashboard.subtitle" }}</p>
+  <div class="flex flex-wrap items-center justify-between gap-3">
+    <div>
+      <h1 class="text-3xl font-black tracking-tight">{{ .T "dashboard.welcome" "name" .User.Name }}</h1>
+      <p class="mt-1 text-sm text-slate-500">{{ .T "dashboard.subtitle" }}</p>
+    </div>
+    <x-button href="/account/2fa" variant="outline" size="sm">{{ .T "auth.2fa.settings" }}</x-button>
   </div>
 
   <div class="grid gap-4 sm:grid-cols-3">
-    {{ template "ui/stat" (dict "label" (.T "dashboard.users") "value" .total) }}
-    {{ template "ui/stat" (dict "label" (.T "dashboard.admins") "value" .admins) }}
-    {{ template "ui/stat" (dict "label" (.T "dashboard.role") "value" .User.Role) }}
+    <x-stat :label='.T "dashboard.users"' :value=".total" />
+    <x-stat :label='.T "dashboard.admins"' :value=".admins" />
+    <x-stat :label='.T "dashboard.role"' :value=".User.Role" />
   </div>
 
   {{ if .HasRole "admin" }}
     <div class="space-y-3">
       <h2 class="text-lg font-bold">{{ .T "dashboard.users" }}</h2>
-      {{ datatable nil "id:ID,name:Nombre,email:Email,role:Rol,created_at:Alta" (dict "id" "users-table" "url" "/api/users" "dataKey" "data" "rowsPerPage" 10) }}
+      <x-datatable columns="id:ID,name:Nombre,email:Email,role:Rol,created_at:Alta" id="users-table" url="/api/users" dataKey="data" :rowsPerPage="10" />
     </div>
   {{ else }}
-    {{ template "ui/alert" (dict "tone" "info" "title" (.T "dashboard.tip_title") "text" (.T "dashboard.tip")) }}
+    <x-alert tone="info" :title='.T "dashboard.tip_title"'>{{ .T "dashboard.tip" }}</x-alert>
   {{ end }}
 </section>

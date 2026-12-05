@@ -4,18 +4,23 @@ import (
 	"bufio"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"text/template"
+	"time"
 
 	"github.com/seip25/bluebird-go/config"
 )
 
 type deployConfig struct {
-	Name, Domain, SSH, Path, User, Port, Proxy, Email, Arch string
-	WWW, Certbot, UFW                                       bool
-	Key                                                     string
+	Name, Mode, Domain, SSH, Path, User, Port, Proxy, Email, Arch string
+	WWW, Systemd, Certbot, UFW, Migrate, Seed                     bool
+	Key                                                           string
+	KeepReleases                                                  int
 }
 
 func (d deployConfig) Domains() string {
@@ -35,15 +40,24 @@ func (d deployConfig) CertbotDomains() string {
 	return s
 }
 
-var in = bufio.NewReader(os.Stdin)
+type prompter struct {
+	r *bufio.Reader
+	w io.Writer
+}
 
-func ask(question, def string) string {
+func newPrompter(r io.Reader, w io.Writer) *prompter {
+	return &prompter{r: bufio.NewReader(r), w: w}
+}
+
+var defaultPrompter = newPrompter(os.Stdin, os.Stdout)
+
+func (p *prompter) ask(question, def string) string {
 	if def != "" {
-		fmt.Printf("%s [%s]: ", question, def)
+		fmt.Fprintf(p.w, "%s [%s]: ", question, def)
 	} else {
-		fmt.Printf("%s: ", question)
+		fmt.Fprintf(p.w, "%s: ", question)
 	}
-	line, _ := in.ReadString('\n')
+	line, _ := p.r.ReadString('\n')
 	line = strings.TrimSpace(line)
 	if line == "" {
 		return def
@@ -51,54 +65,109 @@ func ask(question, def string) string {
 	return line
 }
 
-func askBool(question string, def bool) bool {
-	d := "s/N"
+func (p *prompter) askBool(question string, def bool) bool {
+	hint := "y/N"
 	if def {
-		d = "S/n"
+		hint = "Y/n"
 	}
-	ans := strings.ToLower(ask(question+" ("+d+")", ""))
-	if ans == "" {
-		return def
+	for {
+		ans := strings.ToLower(p.ask(question+" (Y/N) ["+hint+"]", ""))
+		if ans == "" {
+			return def
+		}
+		switch ans {
+		case "y", "yes", "s", "si", "sí":
+			return true
+		case "n", "no":
+			return false
+		default:
+			fmt.Fprintln(p.w, "Responde Y o N.")
+		}
 	}
-	return ans == "s" || ans == "si" || ans == "sí" || ans == "y" || ans == "yes"
 }
 
 func cmdDeployInit(args []string) error {
 	if _, err := projectModule(); err != nil {
 		return err
 	}
-	name := projectName()
-	fmt.Println("BlueBird deploy — answer the questions (Enter = default)")
-	d := deployConfig{Name: name}
-	d.Domain = ask("Dominio", "example.com")
-	d.WWW = askBool("¿Incluir también www."+d.Domain+"?", false)
-	d.SSH = ask("Servidor SSH (usuario@host)", "root@"+d.Domain)
-	d.Path = ask("Carpeta en el servidor", "/opt/"+name)
-	d.User = ask("Usuario de sistema que corre la app", name)
-	d.Port = ask("Puerto interno de la app", "8000")
-	d.Arch = ask("Arquitectura del servidor (amd64 | arm64)", "amd64")
-	d.Proxy = strings.ToLower(ask("Proxy: nginx | caddy | none (HTTPS automático en el binario)", "nginx"))
-	switch d.Proxy {
-	case "nginx":
-		d.Certbot = askBool("¿Configurar HTTPS con Certbot (Let's Encrypt)?", true)
-	case "caddy", "none":
-	default:
-		return fmt.Errorf("proxy inválido %q", d.Proxy)
+	d, err := runDeployWizard(defaultPrompter, projectName())
+	if err != nil {
+		return err
+	}
+	if err := writeDeployFiles(d); err != nil {
+		return err
+	}
+	fmt.Printf(`
+✓ Archivos generados en deploy/ (revisalos, son tuyos).
+
+  1. Revisá deploy/.env.production (APP_KEY generada, no la subas a git).
+  2. Preparar el servidor (una sola vez):   bluebird deploy --setup
+  3. Desplegar (cada vez):                  bluebird deploy
+  4. Volver atrás:                          bluebird deploy:rollback
+`)
+	runSetupNow := defaultPrompter.askBool("¿Preparar el servidor ahora?", false)
+	runDeployNow := defaultPrompter.askBool("¿Desplegar ahora?", false)
+	if runSetupNow && !runDeployNow {
+		return runSetup(d)
+	}
+	if runDeployNow {
+		return runDeploy(d, runSetupNow)
+	}
+	return nil
+}
+
+func runDeployWizard(p *prompter, name string) (deployConfig, error) {
+	fmt.Fprintln(p.w, "BlueBird deploy — respondé las preguntas (Enter = valor por defecto)")
+	d := deployConfig{Name: name, KeepReleases: 5}
+	if p.askBool("¿Estás ejecutando esto en la VPS?", false) {
+		d.Mode = "local"
+	} else {
+		d.Mode = "ssh"
+	}
+	d.Domain = p.ask("Dominio", "example.com")
+	d.WWW = p.askBool("¿Incluir también www."+d.Domain+"?", false)
+	if d.Mode == "ssh" {
+		d.SSH = p.ask("Servidor SSH (usuario@host)", "root@"+d.Domain)
+	}
+	d.Path = p.ask("Carpeta en el servidor", "/opt/"+name)
+	d.User = p.ask("Usuario de sistema que corre la app", name)
+	d.Port = p.ask("Puerto interno de la app", "8000")
+	defaultArch := "amd64"
+	if d.Mode == "local" && runtime.GOARCH == "arm64" {
+		defaultArch = "arm64"
+	}
+	d.Arch = p.ask("Arquitectura del servidor (amd64 | arm64)", defaultArch)
+	d.Systemd = p.askBool("¿Crear usuario de sistema y servicio systemd?", true)
+
+	if p.askBool("¿Instalar y configurar Nginx como proxy?", true) {
+		d.Proxy = "nginx"
+		d.Certbot = p.askBool("¿Configurar HTTPS con Certbot (Let's Encrypt)?", true)
+	} else if p.askBool("¿Usar Caddy en lugar de Nginx (HTTPS automático)?", false) {
+		d.Proxy = "caddy"
+	} else {
+		d.Proxy = "none"
 	}
 	if d.Certbot || d.Proxy == "none" || d.Proxy == "caddy" {
-		d.Email = ask("Email para Let's Encrypt", "admin@"+d.Domain)
+		d.Email = p.ask("Email para Let's Encrypt", "admin@"+d.Domain)
 	}
-	d.UFW = askBool("¿Configurar firewall UFW (22, 80, 443)?", true)
+	d.UFW = p.askBool("¿Configurar firewall UFW (22, 80, 443)?", true)
+	d.Migrate = p.askBool("¿Ejecutar migraciones al desplegar?", true)
+	d.Seed = p.askBool("¿Ejecutar seeds en el primer deploy?", false)
 	d.Key = config.GenerateKey()
+	return d, nil
+}
 
+func writeDeployFiles(d deployConfig) error {
 	files := map[string]string{
-		"deploy/config.env":           deployConfigTpl,
-		"deploy/" + name + ".service": serviceTpl,
-		"deploy/setup.sh":             setupTpl,
-		"deploy/deploy.sh":            deployTpl,
-		"deploy/rollback.sh":          rollbackTpl,
-		"deploy/.env.production":      envProdTpl,
-		"deploy/README.md":            deployReadmeTpl,
+		"deploy/config.env":      deployConfigTpl,
+		"deploy/setup.sh":        setupTpl,
+		"deploy/deploy.sh":       deployTpl,
+		"deploy/rollback.sh":     rollbackTpl,
+		"deploy/.env.production": envProdTpl,
+		"deploy/README.md":       deployReadmeTpl,
+	}
+	if d.Systemd {
+		files["deploy/"+d.Name+".service"] = serviceTpl
 	}
 	switch d.Proxy {
 	case "nginx":
@@ -107,9 +176,8 @@ func cmdDeployInit(args []string) error {
 		files["deploy/Caddyfile"] = caddyTpl
 	}
 	for file, src := range files {
-		t := template.Must(template.New(file).Delims("[[", "]]").Parse(src))
-		var b strings.Builder
-		if err := t.Execute(&b, d); err != nil {
+		rendered, err := renderDeployTpl(file, src, d)
+		if err != nil {
 			return err
 		}
 		mode := os.FileMode(0o644)
@@ -122,7 +190,7 @@ func cmdDeployInit(args []string) error {
 		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
 			return err
 		}
-		if err := os.WriteFile(file, []byte(b.String()), mode); err != nil {
+		if err := os.WriteFile(file, []byte(rendered), mode); err != nil {
 			return err
 		}
 		fmt.Println("  + " + file)
@@ -135,41 +203,330 @@ func cmdDeployInit(args []string) error {
 			f.Close()
 		}
 	}
-	fmt.Printf(`
-✓ Archivos generados en deploy/ (revisalos, son tuyos).
-
-  1. Revisá deploy/.env.production (APP_KEY generada, no la subas a git).
-  2. Preparar el servidor (una sola vez):   bluebird deploy --setup
-  3. Desplegar (cada vez):                  bluebird deploy
-  4. Volver atrás:                          bluebird deploy:rollback
-`)
 	return nil
 }
 
-func cmdDeploy(args []string) error {
-	if _, err := os.Stat("deploy/deploy.sh"); err != nil {
-		return errors.New("deploy/deploy.sh not found: run `bluebird deploy:init` first")
+func renderDeployTpl(name, src string, data any) (string, error) {
+	t, err := template.New(name).Delims("[[", "]]").Funcs(template.FuncMap{
+		"addKeep": func(n int) int {
+			if n <= 0 {
+				return 6
+			}
+			return n + 1
+		},
+	}).Parse(src)
+	if err != nil {
+		return "", err
 	}
-	return run("bash", append([]string{"deploy/deploy.sh"}, args...)...)
+	var b strings.Builder
+	if err := t.Execute(&b, data); err != nil {
+		return "", err
+	}
+	return strings.ReplaceAll(b.String(), "\r\n", "\n"), nil
+}
+
+func parseDeployConfig(path string) (deployConfig, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return deployConfig{}, err
+	}
+	m, err := config.Parse(string(raw), nil)
+	if err != nil {
+		return deployConfig{}, err
+	}
+	parseBool := func(k string, def bool) bool {
+		v, ok := m[k]
+		if !ok || v == "" {
+			return def
+		}
+		return strings.EqualFold(v, "true") || v == "1" || strings.EqualFold(v, "yes")
+	}
+	d := deployConfig{
+		Name:         m["APP"],
+		Mode:         m["MODE"],
+		Domain:       m["DOMAIN"],
+		SSH:          m["SSH"],
+		Path:         m["REMOTE"],
+		User:         m["APP_USER"],
+		Port:         m["PORT"],
+		Arch:         m["ARCH"],
+		Proxy:        m["PROXY"],
+		Email:        m["EMAIL"],
+		WWW:          parseBool("WWW", false),
+		Systemd:      parseBool("SYSTEMD", true),
+		Certbot:      parseBool("CERTBOT", false),
+		UFW:          parseBool("UFW", false),
+		Migrate:      parseBool("MIGRATE", true),
+		Seed:         parseBool("SEED", false),
+		KeepReleases: 5,
+	}
+	if d.Mode == "" {
+		d.Mode = "ssh"
+	}
+	if d.Arch == "" {
+		d.Arch = "amd64"
+	}
+	if d.Port == "" {
+		d.Port = "8000"
+	}
+	if d.Proxy == "" {
+		d.Proxy = "nginx"
+	}
+	return d, nil
+}
+
+func cmdDeploy(args []string) error {
+	if _, err := projectModule(); err != nil {
+		return err
+	}
+	setupOnly := false
+	withSetup := false
+	for _, a := range args {
+		switch a {
+		case "--setup":
+			withSetup = true
+		case "--setup-only":
+			setupOnly = true
+		default:
+			return fmt.Errorf("unknown flag %s", a)
+		}
+	}
+
+	if _, err := os.Stat("deploy/config.env"); os.IsNotExist(err) {
+		d, err := runDeployWizard(defaultPrompter, projectName())
+		if err != nil {
+			return err
+		}
+		if err := writeDeployFiles(d); err != nil {
+			return err
+		}
+	}
+
+	d, err := parseDeployConfig("deploy/config.env")
+	if err != nil {
+		return err
+	}
+	if setupOnly {
+		return runSetup(d)
+	}
+	return runDeploy(d, withSetup)
 }
 
 func cmdRollback(args []string) error {
-	if _, err := os.Stat("deploy/rollback.sh"); err != nil {
-		return errors.New("deploy/rollback.sh not found: run `bluebird deploy:init` first")
+	if _, err := os.Stat("deploy/config.env"); err != nil {
+		return errors.New("deploy/config.env not found: run `bluebird deploy:init` first")
 	}
-	return run("bash", "deploy/rollback.sh")
+	d, err := parseDeployConfig("deploy/config.env")
+	if err != nil {
+		return err
+	}
+	script, err := renderDeployTpl("remote-rollback", remoteRollbackTpl, d)
+	if err != nil {
+		return err
+	}
+	return execRemoteScript(d, script)
+}
+
+func runSetup(d deployConfig) error {
+	if err := checkDeployPrereqs(d); err != nil {
+		return err
+	}
+	fmt.Printf("→ Preparando servidor (%s)\n", deployTargetLabel(d))
+
+	var upload []string
+	if d.Systemd {
+		svc := filepath.Join("deploy", d.Name+".service")
+		if _, err := os.Stat(svc); err == nil {
+			upload = append(upload, svc)
+		}
+	}
+	switch d.Proxy {
+	case "nginx":
+		if _, err := os.Stat("deploy/nginx.conf"); err == nil {
+			upload = append(upload, "deploy/nginx.conf")
+		}
+	case "caddy":
+		if _, err := os.Stat("deploy/Caddyfile"); err == nil {
+			upload = append(upload, "deploy/Caddyfile")
+		}
+	}
+	for _, f := range upload {
+		if err := copyToTarget(d, f, "/tmp/"+filepath.Base(f)); err != nil {
+			return err
+		}
+	}
+
+	script, err := renderDeployTpl("remote-setup", remoteSetupTpl, d)
+	if err != nil {
+		return err
+	}
+	if err := execRemoteScript(d, script); err != nil {
+		return err
+	}
+	fmt.Println("✓ Servidor listo. Ahora corré: bluebird deploy")
+	return nil
+}
+
+func runDeploy(d deployConfig, withSetup bool) error {
+	if err := checkDeployPrereqs(d); err != nil {
+		return err
+	}
+	if withSetup {
+		if err := runSetup(d); err != nil {
+			return err
+		}
+	}
+
+	fmt.Printf("→ Compilando %s para linux/%s\n", d.Name, d.Arch)
+	if err := cmdBuild([]string{"--os", "linux", "--arch", d.Arch, "--out", "dist"}); err != nil {
+		return err
+	}
+	bin := filepath.Join("dist", fmt.Sprintf("%s-linux-%s", d.Name, d.Arch))
+
+	release := time.Now().Format("20060102150405")
+	releaseDir := d.Path + "/releases/" + release
+	fmt.Printf("→ Subiendo release %s (%s)\n", release, deployTargetLabel(d))
+	if err := ensureRemoteDir(d, releaseDir); err != nil {
+		return err
+	}
+	if err := copyToTarget(d, bin, releaseDir+"/"+d.Name); err != nil {
+		return err
+	}
+
+	firstDeploy := false
+	if !remoteFileExists(d, d.Path+"/shared/.env") {
+		if _, err := os.Stat("deploy/.env.production"); err == nil {
+			firstDeploy = true
+			fmt.Println("→ Primer deploy: copiando deploy/.env.production a shared/.env")
+			if err := ensureRemoteDir(d, d.Path+"/shared"); err != nil {
+				return err
+			}
+			if err := copyToTarget(d, "deploy/.env.production", d.Path+"/shared/.env"); err != nil {
+				return err
+			}
+		}
+	}
+
+	data := struct {
+		deployConfig
+		Release     string
+		FirstDeploy bool
+	}{d, release, firstDeploy}
+	script, err := renderDeployTpl("remote-deploy", remoteDeployTpl, data)
+	if err != nil {
+		return err
+	}
+	if err := execRemoteScript(d, script); err != nil {
+		return err
+	}
+	fmt.Printf("✓ Desplegado %s → https://%s\n", release, d.Domain)
+	return nil
+}
+
+func deployTargetLabel(d deployConfig) string {
+	if d.Mode == "local" {
+		return "local"
+	}
+	return d.SSH
+}
+
+func checkDeployPrereqs(d deployConfig) error {
+	if d.Mode == "local" {
+		if runtime.GOOS == "windows" {
+			return errors.New("el modo local solo corre en Linux/VPS; usá modo SSH desde Windows")
+		}
+		if os.Geteuid() != 0 {
+			fmt.Fprintln(os.Stderr, "! Advertencia: ejecutando en modo local sin root; systemd/nginx/ufw pueden fallar")
+		}
+		if _, err := exec.LookPath("bash"); err != nil {
+			return errors.New("bash no encontrado en PATH")
+		}
+		return nil
+	}
+	if d.SSH == "" {
+		return errors.New("SSH no configurado en deploy/config.env")
+	}
+	if _, err := exec.LookPath("ssh"); err != nil {
+		return errors.New("ssh no encontrado en PATH (instalá OpenSSH Client)")
+	}
+	if _, err := exec.LookPath("scp"); err != nil {
+		return errors.New("scp no encontrado en PATH (instalá OpenSSH Client)")
+	}
+	return nil
+}
+
+func execRemoteScript(d deployConfig, script string) error {
+	var cmd *exec.Cmd
+	if d.Mode == "local" {
+		cmd = exec.Command("bash", "-s")
+	} else {
+		cmd = exec.Command("ssh", d.SSH, "bash -s")
+	}
+	cmd.Stdin = strings.NewReader(strings.ReplaceAll(script, "\r\n", "\n"))
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	return cmd.Run()
+}
+
+func ensureRemoteDir(d deployConfig, dir string) error {
+	if d.Mode == "local" {
+		return os.MkdirAll(dir, 0o755)
+	}
+	return run("ssh", d.SSH, "mkdir -p "+shellQuote(dir))
+}
+
+func remoteFileExists(d deployConfig, path string) bool {
+	if d.Mode == "local" {
+		_, err := os.Stat(path)
+		return err == nil
+	}
+	return exec.Command("ssh", d.SSH, "test -f "+shellQuote(path)).Run() == nil
+}
+
+func copyToTarget(d deployConfig, localPath, remotePath string) error {
+	if d.Mode == "local" {
+		if err := os.MkdirAll(filepath.Dir(remotePath), 0o755); err != nil {
+			return err
+		}
+		inFile, err := os.Open(localPath)
+		if err != nil {
+			return err
+		}
+		defer inFile.Close()
+		outFile, err := os.Create(remotePath)
+		if err != nil {
+			return err
+		}
+		if _, err := io.Copy(outFile, inFile); err != nil {
+			outFile.Close()
+			return err
+		}
+		return outFile.Close()
+	}
+	return run("scp", localPath, d.SSH+":"+remotePath)
+}
+
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'"
 }
 
 const deployConfigTpl = `# Generated by bluebird deploy:init
 APP=[[.Name]]
+MODE=[[.Mode]]
 DOMAIN=[[.Domain]]
+WWW=[[.WWW]]
 SSH=[[.SSH]]
 REMOTE=[[.Path]]
 APP_USER=[[.User]]
 PORT=[[.Port]]
 ARCH=[[.Arch]]
 PROXY=[[.Proxy]]
-KEEP_RELEASES=5
+SYSTEMD=[[.Systemd]]
+CERTBOT=[[.Certbot]]
+EMAIL=[[.Email]]
+UFW=[[.UFW]]
+MIGRATE=[[.Migrate]]
+SEED=[[.Seed]]
+KEEP_RELEASES=[[.KeepReleases]]
 `
 
 const serviceTpl = `# /etc/systemd/system/[[.Name]].service — generated by bluebird deploy:init
@@ -278,32 +635,32 @@ TAILWIND_MODE=auto
 LOG_FORMAT=json
 # ADMIN_EMAIL=
 # ADMIN_PASSWORD=
+# HEALTH_TOKEN=
+# MAIL_DRIVER=smtp
+# MAIL_HOST=
+# MAIL_PORT=587
+# MAIL_USER=
+# MAIL_PASS=
+# MAIL_FROM=no-reply@[[.Domain]]
 `
 
-const setupTpl = `#!/usr/bin/env bash
-# Prepares the server once (run through: bluebird deploy --setup).
-# Generated by bluebird deploy:init — review before running.
-set -euo pipefail
-cd "$(dirname "$0")"
-source ./config.env
-
-echo "→ Preparing $SSH"
-scp ./$APP.service [[if eq .Proxy "nginx"]]./nginx.conf[[end]][[if eq .Proxy "caddy"]]./Caddyfile[[end]] "$SSH:/tmp/"
-
-ssh "$SSH" bash -s <<REMOTE
-set -euo pipefail
+const remoteSetupTpl = `set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
-id -u $APP_USER >/dev/null 2>&1 || useradd --system --home $REMOTE --shell /usr/sbin/nologin $APP_USER
-mkdir -p $REMOTE/releases $REMOTE/shared/database $REMOTE/shared/storage
-chown -R $APP_USER:$APP_USER $REMOTE/shared
-mv /tmp/$APP.service /etc/systemd/system/$APP.service
+[[if .Systemd]]
+id -u [[.User]] >/dev/null 2>&1 || useradd --system --home [[.Path]] --shell /usr/sbin/nologin [[.User]]
+mkdir -p [[.Path]]/releases [[.Path]]/shared/database [[.Path]]/shared/storage
+chown -R [[.User]]:[[.User]] [[.Path]]/shared
+mv /tmp/[[.Name]].service /etc/systemd/system/[[.Name]].service
 systemctl daemon-reload
-systemctl enable $APP
+systemctl enable [[.Name]]
+[[else]]
+mkdir -p [[.Path]]/releases [[.Path]]/shared/database [[.Path]]/shared/storage
+[[end]]
 [[- if eq .Proxy "nginx"]]
 apt-get update -y
 apt-get install -y nginx[[if .Certbot]] certbot python3-certbot-nginx[[end]]
-mv /tmp/nginx.conf /etc/nginx/sites-available/$APP
-ln -sf /etc/nginx/sites-available/$APP /etc/nginx/sites-enabled/$APP
+mv /tmp/nginx.conf /etc/nginx/sites-available/[[.Name]]
+ln -sf /etc/nginx/sites-available/[[.Name]] /etc/nginx/sites-enabled/[[.Name]]
 rm -f /etc/nginx/sites-enabled/default
 nginx -t && systemctl reload nginx
 [[- if .Certbot]]
@@ -324,75 +681,74 @@ if command -v ufw >/dev/null; then
   ufw allow OpenSSH && ufw allow 80/tcp && ufw allow 443/tcp && ufw --force enable
 fi
 [[- end]]
-REMOTE
-echo "✓ Server ready. Now run: bluebird deploy"
 `
 
-const deployTpl = `#!/usr/bin/env bash
-# Builds and deploys a new release with rollback support.
-#   bluebird deploy           build + upload + migrate + restart + health check
-#   bluebird deploy --setup   prepare the server first (runs setup.sh)
-set -euo pipefail
-cd "$(dirname "$0")/.."
-source deploy/config.env
-
-if [ "${1:-}" = "--setup" ]; then
-  bash deploy/setup.sh
-fi
-
-RELEASE=$(date +%Y%m%d%H%M%S)
-echo "→ Building $APP for linux/$ARCH"
-bluebird build --os linux --arch "$ARCH" --out dist
-BIN="dist/$APP-linux-$ARCH"
-
-echo "→ Uploading release $RELEASE"
-ssh "$SSH" "mkdir -p $REMOTE/releases/$RELEASE"
-scp "$BIN" "$SSH:$REMOTE/releases/$RELEASE/$APP"
-
-if ! ssh "$SSH" "test -f $REMOTE/shared/.env"; then
-  echo "→ First deploy: uploading deploy/.env.production as shared/.env"
-  scp deploy/.env.production "$SSH:$REMOTE/shared/.env"
-fi
-
-if [ "$PROXY" = "none" ]; then CHECK="systemctl is-active --quiet $APP"; else CHECK="curl -fsS http://127.0.0.1:$PORT/healthz"; fi
-
-ssh "$SSH" bash -s <<REMOTE
-set -euo pipefail
-chmod +x $REMOTE/releases/$RELEASE/$APP
-chown -R $APP_USER:$APP_USER $REMOTE/shared
-chmod 600 $REMOTE/shared/.env
-cd $REMOTE/shared
-sudo -u $APP_USER env APP_ENV=production $REMOTE/releases/$RELEASE/$APP migrate
-ln -sfn $REMOTE/releases/$RELEASE $REMOTE/current
-systemctl restart $APP
+const remoteDeployTpl = `set -euo pipefail
+chmod +x [[.Path]]/releases/[[.Release]]/[[.Name]]
+[[if .Systemd]]chown -R [[.User]]:[[.User]] [[.Path]]/shared[[end]]
+if [ -f [[.Path]]/shared/.env ]; then chmod 600 [[.Path]]/shared/.env; fi
+cd [[.Path]]/shared
+[[- if .Migrate]]
+[[if .Systemd]]sudo -u [[.User]] env APP_ENV=production [[.Path]]/releases/[[.Release]]/[[.Name]] migrate[[else]]env APP_ENV=production [[.Path]]/releases/[[.Release]]/[[.Name]] migrate[[end]]
+[[- end]]
+[[- if and .Seed .FirstDeploy]]
+[[if .Systemd]]sudo -u [[.User]] env APP_ENV=production [[.Path]]/releases/[[.Release]]/[[.Name]] seed[[else]]env APP_ENV=production [[.Path]]/releases/[[.Release]]/[[.Name]] seed[[end]]
+[[- end]]
+ln -sfn [[.Path]]/releases/[[.Release]] [[.Path]]/current
+[[- if .Systemd]]
+systemctl restart [[.Name]]
 sleep 1
 for i in 1 2 3 4 5 6 7 8 9 10; do
-  if $CHECK >/dev/null 2>&1; then
+  if [[if eq .Proxy "none"]]systemctl is-active --quiet [[.Name]][[else]]curl -fsS http://127.0.0.1:[[.Port]]/healthz[[end]] >/dev/null 2>&1; then
     echo "✓ healthy"; break
   fi
-  if [ \$i -eq 10 ]; then echo "✗ health check failed, run: bluebird deploy:rollback"; journalctl -u $APP -n 30 --no-pager; exit 1; fi
+  if [ $i -eq 10 ]; then echo "✗ health check failed, run: bluebird deploy:rollback"; journalctl -u [[.Name]] -n 30 --no-pager; exit 1; fi
   sleep 1
 done
-cd $REMOTE/releases && ls -1dt */ | tail -n +$((KEEP_RELEASES + 1)) | xargs -r rm -rf
-REMOTE
-echo "✓ Deployed $RELEASE → https://$DOMAIN"
+[[- end]]
+cd [[.Path]]/releases && ls -1dt */ | tail -n +[[addKeep .KeepReleases]] | xargs -r rm -rf
 `
 
-const rollbackTpl = `#!/usr/bin/env bash
-# Points "current" to the previous release and restarts the service.
+const remoteRollbackTpl = `set -euo pipefail
+cd [[.Path]]/releases
+CURRENT=$(basename "$(readlink -f [[.Path]]/current)")
+PREVIOUS=$(ls -1t | grep -v "^$CURRENT$" | head -n 1)
+if [ -z "$PREVIOUS" ]; then echo "No previous release"; exit 1; fi
+ln -sfn [[.Path]]/releases/$PREVIOUS [[.Path]]/current
+[[if .Systemd]]systemctl restart [[.Name]][[end]]
+echo "✓ Rolled back to $PREVIOUS (migrations are not reverted automatically)"
+`
+
+const setupTpl = `#!/usr/bin/env bash
+# Reference script generated by bluebird deploy:init (bluebird deploy --setup executes this via Go).
 set -euo pipefail
 cd "$(dirname "$0")"
 source ./config.env
-ssh "$SSH" bash -s <<REMOTE
+[[if eq .Mode "local"]]
+cp ./$APP.service /tmp/ 2>/dev/null || true
+cp ./nginx.conf /tmp/ 2>/dev/null || true
+cp ./Caddyfile /tmp/ 2>/dev/null || true
+bash -s <<'REMOTE'
+` + remoteSetupTpl + `REMOTE
+[[else]]
+scp ./$APP.service [[if eq .Proxy "nginx"]]./nginx.conf[[end]][[if eq .Proxy "caddy"]]./Caddyfile[[end]] "$SSH:/tmp/"
+ssh "$SSH" bash -s <<'REMOTE'
+` + remoteSetupTpl + `REMOTE
+[[end]]
+`
+
+const deployTpl = `#!/usr/bin/env bash
+# Reference script generated by bluebird deploy:init (bluebird deploy executes this via Go).
 set -euo pipefail
-cd $REMOTE/releases
-CURRENT=\$(basename "\$(readlink -f $REMOTE/current)")
-PREVIOUS=\$(ls -1t | grep -v "^\$CURRENT\$" | head -n 1)
-if [ -z "\$PREVIOUS" ]; then echo "No previous release"; exit 1; fi
-ln -sfn $REMOTE/releases/\$PREVIOUS $REMOTE/current
-systemctl restart $APP
-echo "✓ Rolled back to \$PREVIOUS (migrations are not reverted automatically)"
-REMOTE
+cd "$(dirname "$0")/.."
+bluebird deploy "$@"
+`
+
+const rollbackTpl = `#!/usr/bin/env bash
+# Reference script generated by bluebird deploy:init (bluebird deploy:rollback executes this via Go).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+bluebird deploy:rollback "$@"
 `
 
 const deployReadmeTpl = `# Deploy de [[.Name]]
@@ -410,7 +766,7 @@ Estructura en el servidor:
 Comandos:
 
     bluebird deploy --setup     # primera vez: usuario, carpetas, systemd, [[.Proxy]], certbot, ufw
-    bluebird deploy             # compila, sube, migra, reinicia y verifica /healthz
+    bluebird deploy             # compila, sube, migra, reinicia y verifica /healthz (sin bash local en Windows)
     bluebird deploy:rollback    # vuelve a la versión anterior
 
 En el servidor:

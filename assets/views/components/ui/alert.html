@@ -1,16 +1,16 @@
 {{/*
-  {{ template "ui/alert" (dict "tone" "danger" "title" "No se pudo guardar" "text" .message) }}
+  <x-alert tone="danger" title="No se pudo guardar" dismissible>{{ .message }}</x-alert>
   tone: info | success | warning | danger
-  {{ template "ui/badge" (dict "text" "Pagado" "tone" "success") }}
+  <x-badge tone="success" dot>Pagado</x-badge>
 */}}
-{{ define "ui/alert" }}{{ $t := or .tone "info" }}
+{{ define "ui/alert" }}{{ $t := or .tone "info" }}{{ $msg := or .slot .text }}
 <div role="{{ if eq $t "danger" }}alert{{ else }}status{{ end }}" class="rounded-xl border px-4 py-3 text-sm {{ if eq $t "success" }}border-emerald-200 bg-emerald-50 text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-100{{ else if eq $t "warning" }}border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-100{{ else if eq $t "danger" }}border-red-200 bg-red-50 text-red-900 dark:border-red-900 dark:bg-red-950/40 dark:text-red-100{{ else }}border-blue-200 bg-blue-50 text-blue-900 dark:border-blue-900 dark:bg-blue-950/40 dark:text-blue-100{{ end }} {{ .class }}" {{ if .dismissible }}data-removable{{ end }}>
   <div class="flex items-start justify-between gap-3">
-    <div>{{ with .title }}<p class="font-semibold">{{ . }}</p>{{ end }}{{ with .text }}<p class="{{ if $.title }}mt-0.5 opacity-90{{ end }}">{{ . }}</p>{{ end }}</div>
+    <div>{{ with .title }}<p class="font-semibold">{{ . }}</p>{{ end }}{{ with $msg }}<p class="{{ if $.title }}mt-0.5 opacity-90{{ end }}">{{ . }}</p>{{ end }}</div>
     {{ if .dismissible }}<button type="button" data-remove class="opacity-60 hover:opacity-100" aria-label="Cerrar">&times;</button>{{ end }}
   </div>
 </div>
 {{ end }}
 {{ define "ui/badge" }}{{ $t := or .tone "neutral" }}
-<span class="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-semibold {{ if eq $t "success" }}bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200{{ else if eq $t "warning" }}bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-200{{ else if eq $t "danger" }}bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-200{{ else if eq $t "primary" }}bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-200{{ else }}bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200{{ end }} {{ .class }}">{{ if .dot }}<span class="h-1.5 w-1.5 rounded-full bg-current"></span>{{ end }}{{ .text }}</span>
+<span class="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-semibold {{ if eq $t "success" }}bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200{{ else if eq $t "warning" }}bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-200{{ else if eq $t "danger" }}bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-200{{ else if eq $t "primary" }}bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-200{{ else }}bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200{{ end }} {{ .class }}">{{ if .dot }}<span class="h-1.5 w-1.5 rounded-full bg-current"></span>{{ end }}{{ or .slot .text }}</span>
 {{ end }}

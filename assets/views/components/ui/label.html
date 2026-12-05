@@ -1,0 +1,7 @@
+{{/*
+  Etiqueta de formulario.
+  <x-label for="email" required>Correo electrónico</x-label>
+*/}}
+{{ define "ui/label" }}
+<label{{ with .for }} for="{{ . }}"{{ end }} class="block text-sm font-medium text-slate-700 dark:text-slate-200 {{ .class }}">{{ or .slot .text }}{{ if .required }} <span class="text-red-500">*</span>{{ end }}</label>
+{{ end }}

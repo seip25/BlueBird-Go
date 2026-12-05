@@ -1,14 +1,13 @@
 <section class="mx-auto max-w-2xl px-4 py-10">
   <a href="/[[.Table]]" class="text-sm text-slate-500 hover:underline">← [[.Plural]]</a>
   <h1 class="mt-2 text-3xl font-black tracking-tight">{{ if .item.ID }}Editar{{ else }}Nuevo{{ end }}</h1>
-  <form action="{{ .action }}" method="post" data-bb-form data-toast="Guardado" class="mt-8 space-y-5 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900" novalidate>
-    {{ .CSRF }}
-    {{ template "ui/input" (dict "name" "title" "label" "Título" "value" .item.Title "error" (.Err "title") "required" true) }}
-    {{ template "ui/textarea" (dict "name" "body" "label" "Descripción" "value" .item.Body "error" (.Err "body") "rows" 5 "maxlength" 5000) }}
-    {{ template "ui/switch" (dict "name" "active" "label" "Activo" "checked" .item.Active) }}
+  <x-form :action=".action" toast="Guardado" class="mt-8 space-y-5 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+    <x-input name="title" label="Título" :value=".item.Title" :error='.Err "title"' required />
+    <x-textarea name="body" label="Descripción" :value=".item.Body" :error='.Err "body"' :rows="5" :maxlength="5000" />
+    <x-switch name="active" label="Activo" :checked=".item.Active" />
     <div class="flex justify-end gap-2">
-      {{ template "ui/button" (dict "text" "Cancelar" "href" "/[[.Table]]" "variant" "outline") }}
-      {{ template "ui/button" (dict "text" "Guardar" "type" "submit") }}
+      <x-button href="/[[.Table]]" variant="outline">Cancelar</x-button>
+      <x-button type="submit">Guardar</x-button>
     </div>
-  </form>
+  </x-form>
 </section>

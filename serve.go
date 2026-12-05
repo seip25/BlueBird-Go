@@ -52,6 +52,7 @@ func (a *App) runStart(ctx context.Context) error {
 	}
 	a.startTasks(ctx)
 	if a.devReload != nil {
+		a.Views.SetCache(true)
 		go a.devReload.Start(ctx)
 	}
 	if config.Bool("AUTO_MIGRATE", false) || config.IsDesktop() {
@@ -76,6 +77,9 @@ func (a *App) shutdown(srv ...*http.Server) {
 		if err := a.stopHooks[i](ctx); err != nil {
 			a.Logger.Warn("shutdown hook", "error", err)
 		}
+	}
+	if a.DB != nil {
+		_ = a.DB.Close()
 	}
 	_ = db.CloseDefault()
 }

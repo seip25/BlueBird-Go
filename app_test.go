@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -549,5 +551,257 @@ func TestParallelTestAppsIsolatedDB(t *testing.T) {
 				t.Fatalf("DoAs got %d %s", authRes.Code, authRes.String())
 			}
 		})
+	}
+}
+
+func TestAppShutdownClosesLogFileAndScopedDB(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "app.log")
+	t.Setenv("APP_ENV", "testing")
+	t.Setenv("APP_DEBUG", "false")
+	t.Setenv("LOG_FILE", logPath)
+	t.Setenv("LOG_LEVEL", "info")
+
+	d, err := db.Open(db.Config{File: filepath.Join(dir, "scoped.db")})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	app := bluebird.New(
+		bluebird.WithDB(d),
+		bluebird.WithDir(dir),
+		bluebird.WithFS(fstest.MapFS{
+			"resources/views/pages/hi.html": {Data: []byte(`<p>hi</p>`)},
+		}),
+	)
+	app.Get("/hi", func(c *bluebird.Ctx) error { return c.Text("ok") })
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	serveErr := make(chan error, 1)
+	go func() {
+		serveErr <- app.ServeListener(ctx, ln)
+	}()
+
+	// Wait for server to listen, then hit /hi so logger writes to LOG_FILE.
+	var resp *http.Response
+	for i := 0; i < 30; i++ {
+		resp, err = http.Get("http://" + addr + "/hi")
+		if err == nil {
+			resp.Body.Close()
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err != nil {
+		cancel()
+		t.Fatalf("server did not respond: %v", err)
+	}
+
+	cancel()
+	select {
+	case err := <-serveErr:
+		if err != nil {
+			t.Fatalf("ServeListener returned error: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("ServeListener did not shut down in time")
+	}
+
+	if err := os.Remove(logPath); err != nil {
+		t.Fatalf("expected LOG_FILE handle to be closed on shutdown, Remove failed: %v", err)
+	}
+	if err := d.Ping(context.Background()); err == nil {
+		t.Fatal("expected scoped a.DB to be closed on shutdown")
+	}
+}
+
+func TestXFormComponent(t *testing.T) {
+	viewsFS := fstest.MapFS{
+		"resources/views/pages/forms.html": {Data: []byte(`
+<x-form action="/save" toast="Listo" redirect="/done" class="custom-cls"><x-button type="submit">Go</x-button></x-form>
+<x-form action="/items/1" method="PUT" multipart><x-button type="submit">Up</x-button></x-form>
+<x-form action="/search" method="GET" navigate><x-button type="submit">Find</x-button></x-form>
+<x-form action="/native" native><x-button type="submit">Raw</x-button></x-form>
+`)},
+	}
+	ta := bluebird.NewTestApp(t, bluebird.WithoutDB(), bluebird.WithFS(viewsFS))
+	ta.Get("/forms", func(c *bluebird.Ctx) error { return c.Render("forms", nil) })
+
+	res := ta.Call(http.MethodGet, "/forms", nil)
+	if res.Code != http.StatusOK {
+		t.Fatalf("status %d: %s", res.Code, res.String())
+	}
+	body := strings.Join(strings.Fields(res.String()), " ")
+	for _, want := range []string{
+		`action="/save" method="post" data-bb-form novalidate data-toast="Listo" data-redirect="/done" class="custom-cls"`,
+		`<input type="hidden" name="_csrf"`,
+		`action="/items/1" method="post" data-method="PUT" data-bb-form novalidate enctype="multipart/form-data"`,
+		`action="/search" method="get" data-navigate`,
+		`action="/native" method="post" data-native`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("missing %q in:\n%s", want, body)
+		}
+	}
+	if strings.Contains(body, "custom-cls space-y-5") || strings.Contains(body, "space-y-5 custom-cls") {
+		t.Errorf("custom class should not also add default space-y-5:\n%s", body)
+	}
+}
+
+func TestFlashMessagesAndToast(t *testing.T) {
+	viewsFS := fstest.MapFS{
+		"resources/views/pages/done.html": {Data: []byte(`<p>done</p>`)},
+	}
+	ta := bluebird.NewTestApp(t,
+		bluebird.WithoutDB(),
+		bluebird.WithFS(viewsFS),
+		bluebird.WithConfig(map[string]string{"APP_KEY": strings.Repeat("k", 40)}),
+	)
+	ta.Post("/save", func(c *bluebird.Ctx) error {
+		c.Flash("Guardado ok", "success")
+		return c.Redirect("/done")
+	})
+	ta.Get("/done", func(c *bluebird.Ctx) error {
+		return c.Render("done", nil)
+	})
+
+	// POST /save with valid CSRF sets bb_flash cookie
+	rDoneInit := ta.Call(http.MethodGet, "/done", nil)
+	var csrfTok, csrfCookie string
+	for _, ck := range rDoneInit.Cookies() {
+		if ck.Name == "bb_csrf" {
+			csrfCookie = ck.Value
+		}
+	}
+	if m := regexp.MustCompile(`name="csrf-token"\s+content="([^"]+)"`).FindStringSubmatch(rDoneInit.String()); m != nil {
+		csrfTok = m[1]
+	}
+	if csrfTok == "" || csrfCookie == "" {
+		t.Fatalf("missing CSRF setup in /done: tok=%q cookie=%q", csrfTok, csrfCookie)
+	}
+
+	reqSave := ta.NewRequest(http.MethodPost, "/save", nil)
+	reqSave.AddCookie(&http.Cookie{Name: "bb_csrf", Value: csrfCookie})
+	reqSave.Header.Set("X-CSRF-Token", csrfTok)
+	rSave := ta.Do(reqSave)
+	if rSave.Code != http.StatusSeeOther {
+		t.Fatalf("POST /save status = %d: %s", rSave.Code, rSave.String())
+	}
+	var flashCookie *http.Cookie
+	for _, ck := range rSave.Cookies() {
+		if ck.Name == "bb_flash" {
+			flashCookie = ck
+		}
+	}
+	if flashCookie == nil || flashCookie.Value == "" {
+		t.Fatal("expected bb_flash cookie after POST /save")
+	}
+
+	// Prefetch must NOT consume the flash cookie.
+	reqPrefetch := ta.NewRequest(http.MethodGet, "/done", nil)
+	reqPrefetch.AddCookie(flashCookie)
+	reqPrefetch.Header.Set("X-BB-Prefetch", "1")
+	rPre := ta.Do(reqPrefetch)
+	if strings.Contains(rPre.String(), "data-bb-toast") {
+		t.Fatal("prefetch should not consume/render flash")
+	}
+
+	// Normal GET /done renders data-bb-toast and expires bb_flash.
+	reqDone := ta.NewRequest(http.MethodGet, "/done", nil)
+	reqDone.AddCookie(flashCookie)
+	rDone := ta.Do(reqDone)
+	if !strings.Contains(rDone.String(), `data-bb-toast`) ||
+		!strings.Contains(rDone.String(), `data-type="success"`) ||
+		!strings.Contains(rDone.String(), `data-title="Guardado ok"`) {
+		t.Fatalf("expected rendered flash toast in /done, got:\n%s", rDone.String())
+	}
+	var cleared bool
+	for _, ck := range rDone.Cookies() {
+		if ck.Name == "bb_flash" && ck.MaxAge < 0 {
+			cleared = true
+		}
+	}
+	if !cleared {
+		t.Fatal("expected bb_flash cookie to be cleared on render")
+	}
+
+	// Partial request (X-BB-Partial: 1) also renders data-bb-toast inside [data-bb-outlet].
+	reqPartial := ta.NewRequest(http.MethodGet, "/done", nil)
+	reqPartial.AddCookie(flashCookie)
+	reqPartial.Header.Set("X-BB-Partial", "1")
+	reqPartial.Header.Set("X-BB-Layout", "base")
+	rPart := ta.Do(reqPartial)
+	if !strings.Contains(rPart.String(), `data-bb-toast`) || !strings.Contains(rPart.String(), `Guardado ok`) {
+		t.Fatalf("expected flash toast in partial response, got:\n%s", rPart.String())
+	}
+}
+
+func TestHealthDetailsAndMetrics(t *testing.T) {
+	ta := bluebird.NewTestApp(t, bluebird.WithConfig(map[string]string{
+		"HEALTH_TOKEN": "super-secret-health-token",
+	}))
+	ta.Get("/ping", func(c *bluebird.Ctx) error { return c.Text("pong") })
+	ta.Get("/missing", func(c *bluebird.Ctx) error { return bluebird.NotFound() })
+
+	// Generate some traffic for metrics.
+	if res := ta.Call(http.MethodGet, "/ping", nil); res.Code != http.StatusOK {
+		t.Fatalf("/ping = %d", res.Code)
+	}
+	if res := ta.Call(http.MethodGet, "/missing", nil); res.Code != http.StatusNotFound {
+		t.Fatalf("/missing = %d", res.Code)
+	}
+
+	// Unauthenticated without token in non-debug -> 401.
+	if res := ta.Call(http.MethodGet, "/health/details", nil); res.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 without auth/token, got %d", res.Code)
+	}
+
+	// Non-admin user -> 403.
+	userRes := ta.DoAs(&auth.Identity{ID: 1, Role: "user"}, ta.NewRequest(http.MethodGet, "/health/details", nil))
+	if userRes.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-admin user, got %d", userRes.Code)
+	}
+
+	// Admin user -> 200 with metrics & DB info.
+	adminRes := ta.DoAs(&auth.Identity{ID: 1, Role: "admin"}, ta.NewRequest(http.MethodGet, "/health/details", nil))
+	if adminRes.Code != http.StatusOK {
+		t.Fatalf("expected 200 for admin, got %d: %s", adminRes.Code, adminRes.String())
+	}
+	var payload map[string]any
+	if err := adminRes.JSON(&payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload["status"] != "ok" || payload["goroutines"].(float64) <= 0 {
+		t.Fatalf("unexpected health payload: %v", payload)
+	}
+	dbMap := payload["db"].(map[string]any)
+	if dbMap["ok"] != true || dbMap["dialect"] != "sqlite" {
+		t.Fatalf("unexpected db health: %v", dbMap)
+	}
+	memMap := payload["memory"].(map[string]any)
+	if memMap["sysMB"].(float64) <= 0 {
+		t.Fatalf("expected sysMB > 0, got %v", memMap)
+	}
+	reqMap := payload["requests"].(map[string]any)
+	if reqMap["total"].(float64) < 2 || reqMap["2xx"].(float64) < 1 || reqMap["4xx"].(float64) < 1 {
+		t.Fatalf("unexpected request metrics: %v", reqMap)
+	}
+
+	// HEALTH_TOKEN via X-Health-Token and Authorization: Bearer.
+	reqTok := ta.NewRequest(http.MethodGet, "/health/details", nil)
+	reqTok.Header.Set("X-Health-Token", "super-secret-health-token")
+	if res := ta.Do(reqTok); res.Code != http.StatusOK {
+		t.Fatalf("X-Health-Token expected 200, got %d", res.Code)
+	}
+	reqBearer := ta.NewRequest(http.MethodGet, "/health/details", nil)
+	reqBearer.Header.Set("Authorization", "Bearer super-secret-health-token")
+	if res := ta.Do(reqBearer); res.Code != http.StatusOK {
+		t.Fatalf("Bearer HEALTH_TOKEN expected 200, got %d", res.Code)
 	}
 }

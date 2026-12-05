@@ -1,5 +1,5 @@
 {{/*
-  {{ template "ui/select" (dict "name" "role" "label" "Rol" "options" (list "user" "admin") "value" ($.Old "role")) }}
+  <x-select name="role" label="Rol" :options='list "user" "admin"' :value='.Old "role"' />
   options: lista de strings o de dict "value" "label"
 */}}
 {{ define "ui/select" }}{{ $id := or .id (print "f-" .name) }}{{ $val := .value }}

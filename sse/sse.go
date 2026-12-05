@@ -10,6 +10,7 @@
 package sse
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -104,8 +105,9 @@ type Message struct {
 
 // Broker fans out events to subscribers of topics.
 type Broker struct {
-	mu   sync.RWMutex
-	subs map[string]map[chan Message]struct{}
+	mu     sync.RWMutex
+	subs   map[string]map[chan Message]struct{}
+	closed bool
 	// KeepAlive interval (default 25s).
 	KeepAlive time.Duration
 }
@@ -119,6 +121,11 @@ func NewBroker() *Broker {
 func (b *Broker) Subscribe(topic string) (<-chan Message, func()) {
 	ch := make(chan Message, 32)
 	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		close(ch)
+		return ch, func() {}
+	}
 	if b.subs[topic] == nil {
 		b.subs[topic] = map[chan Message]struct{}{}
 	}
@@ -138,6 +145,9 @@ func (b *Broker) Subscribe(topic string) (<-chan Message, func()) {
 func (b *Broker) Publish(topic, event string, data any) {
 	b.mu.RLock()
 	defer b.mu.RUnlock()
+	if b.closed {
+		return
+	}
 	for ch := range b.subs[topic] {
 		select {
 		case ch <- Message{Event: event, Data: data}:
@@ -145,6 +155,27 @@ func (b *Broker) Publish(topic, event string, data any) {
 		}
 	}
 }
+
+// Close closes every active subscriber stream.
+func (b *Broker) Close() error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.closed {
+		return nil
+	}
+	b.closed = true
+	for topic, set := range b.subs {
+		for ch := range set {
+			delete(set, ch)
+			close(ch)
+		}
+		delete(b.subs, topic)
+	}
+	return nil
+}
+
+// Shutdown implements the App shutdown hook.
+func (b *Broker) Shutdown(context.Context) error { return b.Close() }
 
 // Subscribers returns the number of subscribers of topic.
 func (b *Broker) Subscribers(topic string) int {

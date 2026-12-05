@@ -24,6 +24,10 @@ CSS y migraciones embebidas) y usa aprox. **~20–60 MB de RAM**.En el VPS solo 
 | [Modelos](#-modelos-orm) | ORM con genéricos: `model.Query[User](c).Where(…).All()` | `bluebird/model` |
 | [Migraciones y seeds](#-migraciones-y-seeds) | Diff automático modelos ↔ base, `up`/`down`, lotes, seeds SQL y Go | `bluebird/migrate` |
 | [Auth](#-autenticación) | Sesiones AES-256-GCM, JWT HS256, revocación, `Required`/`Guest`/`Role`/`Can` | `bluebird/auth` |
+| OTP / 2FA | TOTP RFC 6238 (Google Authenticator), QR y códigos de recuperación | `bluebird/otp` |
+| Mail | Envío SMTP (`starttls`/`ssl`/`none`), `log` y `memory` para reset de contraseña | `bluebird/mail` |
+| Salud y métricas | `/healthz` y `/health/details` protegido (DB, memoria, goroutines, requests) | `bluebird` |
+| Panel Admin | Panel `/admin` automático CRUD + DataTable para `model.Registered()` | `bluebird/admin` |
 | [Hash](#-hash-de-contraseñas) | argon2id; verifica bcrypt y scrypt (migrar usuarios de Laravel/Node) | `bluebird/hash` |
 | [CSRF](#-csrf) | `CrossOriginProtection` de Go 1.25 + token | `bluebird/csrf` |
 | [Rate limit](#-rate-limit) | Ventana deslizante por IP real (detrás de nginx) o por usuario | `bluebird/ratelimit` |
@@ -98,10 +102,13 @@ Opciones de `new`:
 
 | Flag | Descripción |
 | --- | --- |
+| `--template web\|minimal\|api` | Preset del proyecto (`web` completo por defecto, `minimal` sin auth, `api` solo JSON) |
 | `--module github.com/yo/miapp` | Ruta del módulo Go (por defecto el nombre) |
 | `--title "Mi App"` | Nombre visible (`APP_TITLE`) |
 | `--local ../bluebird-go` | Usa una copia local del framework (`replace` en `go.mod`) |
 | `--no-install` | Solo copia archivos (sin `go mod tidy` ni base de datos) |
+
+Generadores CLI disponibles: `make:auth`, `make:admin`, `make:component`, `make:layout`, `make:page`, `make:model`, `make:handler`, `make:middleware`, `make:crud`, `make:ui`, `make:migration`, `make:seed`.
 
 Usar el framework sin el CLI:
 
@@ -460,41 +467,59 @@ en `localStorage`.
 
 Funciones propias: `app.Views.AddFuncs(template.FuncMap{"precio": formatPrecio})`.
 
-### Componentes UI (Tailwind)
+### Componentes `<x-...>` (UI Tailwind)
 
-Incluidos en el framework y usables sin copiar nada (`bluebird make:ui` los copia a
-`resources/views/components/ui/` para editarlos):
+Incluidos en el framework y usables directamente como etiquetas `<x-...>` sin copiar nada (`bluebird make:ui` los copia a `resources/views/components/ui/` para editarlos).
+
+**Reglas de sintaxis:**
+- **Atributos literales e interpolación:** `variant="primary"` → string literal; `href="/users/{{ .ID }}/edit"` → interpolación automática; `:label='.T "auth.email"'`, `:value=".User.Email"` → expresión Go directa.
+- **Booleanos:** atributo suelto `required` o `block` → `true`.
+- **Slots:** el contenido entre `<x-card>...</x-card>` llega como `.slot`; los slots con nombre usan `<x-slot name="footer">...</x-slot>`.
+- **Bucles (`<x-map>` / `<x-for>`):** `<x-map :items=".Users" as="u" index="i">...<x-empty>...</x-empty></x-map>` compila a `range` inline, así que `$u` e `$i` están disponibles en el cuerpo.
+- **Componentes propios:** cualquier archivo en `resources/views/components/foo.html` se usa como `<x-foo />` (o explícitamente `<x-component.foo />`, y subcarpetas como `<x-component.admin.row />`).
+- **Limitación de slots:** dentro de un slot (`<x-card>...</x-card>`), `.` es el dot del llamador, pero variables `$var` definidas afuera (como `$u` de un `range`) no están en alcance dentro del slot; pásalas como `:attr` (p. ej. `:user="$u"`).
 
 ```html
-{{ template "ui/button" (dict "text" "Guardar" "type" "submit" "variant" "primary" "size" "md") }}
-{{ template "ui/button" (dict "text" "Nuevo" "href" "/posts/new" "variant" "outline") }}
-{{ template "ui/input" (dict "name" "email" "type" "email" "label" "Email" "value" (.Old "email") "error" (.Err "email") "required" true) }}
-{{ template "ui/textarea" (dict "name" "bio" "label" "Bio" "rows" 5 "maxlength" 500) }}
-{{ template "ui/select" (dict "name" "role" "label" "Rol" "options" (list "user" "admin") "value" .role) }}
-{{ template "ui/checkbox" (dict "name" "terms" "label" "Acepto los términos") }}
-{{ template "ui/switch" (dict "name" "notify" "label" "Notificaciones" "checked" true) }}
-{{ template "ui/card" (dict "title" "Pedidos" "description" "Últimos 30 días" "body" (safe "<p>…</p>")) }}
-{{ template "ui/stat" (dict "label" "Ventas" "value" "$12.400" "delta" "+8%" "trend" "up") }}
-{{ template "ui/alert" (dict "tone" "danger" "title" "Error" "text" .message "dismissible" true) }}
-{{ template "ui/badge" (dict "text" "Pagado" "tone" "success" "dot" true) }}
-{{ template "ui/modal" (dict "id" "edit" "title" "Editar" "body" (safe "…")) }}   <button data-modal-target="#edit">
-{{ template "ui/drawer" (dict "id" "menu" "side" "left" "title" "Menú" "body" (safe "…")) }}  <button data-drawer="#menu">
-{{ template "ui/dropdown" (dict "id" "acc" "label" "Cuenta" "items" (list (dict "label" "Perfil" "href" "/me"))) }}
-{{ template "ui/tabs" (dict "tabs" (list (dict "id" "a" "label" "A" "body" (safe "…") "active" true))) }}
-{{ template "ui/empty" (dict "title" "Sin pedidos" "text" "Aparecerán aquí") }}
-{{ template "ui/spinner" (dict "size" "lg") }} · {{ template "ui/theme-toggle" }} · {{ template "ui/avatar" (dict "name" "Ana Paz") }}
+<x-form action="/login" toast="Bienvenido" redirect="/dashboard">
+  <x-input name="email" type="email" label="Email" :value='.Old "email"' :error='.Err "email"' required />
+  <x-button type="submit" variant="primary" size="md">Guardar</x-button>
+</x-form>
+<x-button href="/posts/new" variant="outline">Nuevo</x-button>
+<x-label for="email" required>Correo electrónico</x-label>
+<x-input name="email" type="email" label="Email" :value='.Old "email"' :error='.Err "email"' required />
+<x-otp-input name="code" label="Código 2FA" :error='.Err "code"' required />
+<x-textarea name="bio" label="Bio" :rows="5" :maxlength="500" />
+<x-select name="role" label="Rol" :options='list "user" "admin"' :value=".role" />
+<x-checkbox name="terms" label="Acepto los términos" />
+<x-switch name="notify" label="Notificaciones" checked />
+<x-card title="Pedidos" description="Últimos 30 días">
+  <p>…</p>
+  <x-slot name="footer"><x-button size="sm">Ver todo</x-button></x-slot>
+</x-card>
+<x-stat label="Ventas" value="$12.400" delta="+8%" trend="up" />
+<x-alert tone="danger" title="Error" dismissible>{{ .message }}</x-alert>
+<x-badge tone="success" dot>Pagado</x-badge>
+<x-toast type="success" title="Listo">Cambios guardados.</x-toast>
+<x-modal id="edit" title="Editar"><p>…</p></x-modal>   <button data-modal-target="#edit">
+<x-drawer id="menu" side="left" title="Menú"><nav>…</nav></x-drawer>  <button data-drawer="#menu">
+<x-dropdown id="acc" label="Cuenta" :items='list (dict "label" "Perfil" "href" "/me")' />
+<x-tabs :tabs='list (dict "id" "a" "label" "A" "body" (safe "…") "active" true)' />
+<x-pagination :page=".users" base="/users" />
+<x-empty title="Sin pedidos" text="Aparecerán aquí" />
+<x-spinner size="lg" /> · <x-theme-toggle /> · <x-avatar name="Ana Paz" />
 ```
 
 Variantes de botón: `primary`, `secondary`, `outline`, `ghost`, `danger`, `success`; tamaños
 `sm`, `md`, `lg`. Tonos: `info`, `success`, `warning`, `danger` (`primary`/`neutral` en badge).
+Mensajes flash de un solo uso tras redirects clásicos: `c.Flash("Guardado", "success")` se muestra automáticamente como `<x-toast>` en el layout y en navegación SPA parcial.
 
 ### DataTable y Carousel desde Go
 
 ```html
-{{ datatable .users "id:ID,name:Nombre,email:Email,active:Activo:bool,created_at:Alta:datetime" }}
-{{ datatable nil "id,title" (dict "url" "/api/posts" "dataKey" "data" "rowsPerPage" 25
-     "editUrl" "/posts/{id}/edit" "deleteUrl" "/api/posts/{id}") }}
-{{ carousel .slides (dict "autoplay" 5000 "itemClass" "basis-full md:basis-1/3" "height" "h-72") }}
+<x-datatable :rows=".users" columns="id:ID,name:Nombre,email:Email,active:Activo:bool,created_at:Alta:datetime" />
+<x-datatable columns="id,title" url="/api/posts" dataKey="data" :rowsPerPage="25"
+             editUrl="/posts/{id}/edit" deleteUrl="/api/posts/{id}" />
+<x-carousel :slides=".slides" :autoplay="5000" itemClass="basis-full md:basis-1/3" height="h-72" />
 ```
 
 - Las filas pasan por `json.Marshal`, así que `json:"-"` y las claves sensibles (`password`,
@@ -571,7 +596,7 @@ Back/forward restauran el scroll; `#ancla` funciona; en `prefers-reduced-motion`
 ```html
 <form action="/register" method="post" data-bb-form data-toast="Cuenta creada" data-redirect="/dashboard">
   {{ .CSRF }}
-  {{ template "ui/input" (dict "name" "email" "label" "Email" "required" true) }}
+  <x-input name="email" label="Email" required />
   <input name="password_confirmation" type="password" data-match="password" data-match-message="No coinciden">
   <div data-message hidden></div>
   <button type="submit" data-loading-text="Guardando…">Crear</button>

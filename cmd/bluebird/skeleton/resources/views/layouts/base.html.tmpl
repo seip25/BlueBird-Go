@@ -12,7 +12,7 @@
 </head>
 <body data-layout="{{ .Layout }}" class="min-h-screen flex flex-col bg-slate-50 text-slate-900 antialiased dark:bg-slate-950 dark:text-slate-100 {{ .Page.BodyClass }}">
   {{ template "components/nav" . }}
-  <main data-bb-outlet class="flex-1">{{ template "content" . }}{{ block "scripts" . }}{{ end }}</main>
+  <main data-bb-outlet class="flex-1"><x-map :items=".Flashes" as="fl"><x-toast :type="$fl.Type" :title="$fl.Title" :description="$fl.Message" /></x-map>{{ template "content" . }}{{ block "scripts" . }}{{ end }}</main>
   <footer class="border-t border-slate-200 py-8 text-center text-sm text-slate-500 dark:border-slate-800">
     © {{ now.Year }} {{ appName }} · {{ .T "footer.made" }}
   </footer>

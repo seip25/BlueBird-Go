@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="{{ .Page.Lang }}"{{ if eq .Page.Theme "dark" }} class="dark" data-theme="dark"{{ else if eq .Page.Theme "light" }} data-theme="light"{{ end }}>
+<head>
+  {{ template "bluebird/meta" . }}
+  {{ tailwind }}
+  <style>
+    ::view-transition-old(root), ::view-transition-new(root) { animation-duration: .18s; }
+    html[data-bb-loading] { cursor: progress; }
+  </style>
+  {{ block "head" . }}{{ end }}
+</head>
+<body data-layout="{{ .Layout }}" class="min-h-screen bg-slate-50 text-slate-900 antialiased dark:bg-slate-950 dark:text-slate-100">
+  <div class="flex min-h-screen flex-col md:flex-row">
+    <aside class="w-full border-b border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900 md:w-64 md:border-b-0 md:border-r">
+      <div class="flex items-center justify-between gap-2 pb-4 border-b border-slate-100 dark:border-slate-800">
+        <a href="{{ .Prefix }}" class="text-lg font-black tracking-tight">🛡️ {{ .AdminName }}</a>
+        <x-theme-toggle />
+      </div>
+      <nav class="mt-4 space-y-1">
+        <a href="{{ .Prefix }}" class="block rounded-xl px-3 py-2 text-sm font-medium hover:bg-slate-100 dark:hover:bg-slate-800 {{ .ActiveClass .Prefix "bg-blue-50 text-blue-700 dark:bg-blue-950/50 dark:text-blue-300" }}">Resumen</a>
+        <x-map :items=".Resources" as="res">
+          <a href="{{ $.Prefix }}/{{ $res.Slug }}" class="block rounded-xl px-3 py-2 text-sm font-medium hover:bg-slate-100 dark:hover:bg-slate-800">{{ $res.Title }}</a>
+        </x-map>
+      </nav>
+      <div class="mt-6 border-t border-slate-100 pt-4 dark:border-slate-800">
+        <a href="/" class="block rounded-xl px-3 py-2 text-xs font-medium text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800">← Volver al sitio</a>
+      </div>
+    </aside>
+
+    <main data-bb-outlet class="flex-1 p-6 md:p-10">
+      <x-map :items=".Flashes" as="fl">
+        <x-toast :type="$fl.Type" :title="$fl.Title" :description="$fl.Message" />
+      </x-map>
+      {{ template "content" . }}
+      {{ block "scripts" . }}{{ end }}
+    </main>
+  </div>
+  {{ bluebird }}
+</body>
+</html>

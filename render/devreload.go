@@ -22,20 +22,29 @@ type DevReload struct {
 	Interval time.Duration
 	OnChange func()
 
-	bootID string
-	mu     sync.Mutex
-	subs   map[chan struct{}]struct{}
+	bootID   string
+	mu       sync.Mutex
+	subs     map[chan struct{}]struct{}
+	stopCh   chan struct{}
+	stopOnce sync.Once
 }
 
 // NewDevReload watches dirs (e.g. "resources", "public").
 func NewDevReload(dirs ...string) *DevReload {
 	b := make([]byte, 6)
 	_, _ = rand.Read(b)
-	return &DevReload{Dirs: dirs, Interval: 400 * time.Millisecond, bootID: hex.EncodeToString(b), subs: map[chan struct{}]struct{}{}}
+	return &DevReload{
+		Dirs:     dirs,
+		Interval: 400 * time.Millisecond,
+		bootID:   hex.EncodeToString(b),
+		subs:     map[chan struct{}]struct{}{},
+		stopCh:   make(chan struct{}),
+	}
 }
 
 // Start polls until ctx is done.
 func (d *DevReload) Start(ctx context.Context) {
+	defer d.stopOnce.Do(func() { close(d.stopCh) })
 	last := d.snapshot()
 	t := time.NewTicker(d.Interval)
 	defer t.Stop()
@@ -88,6 +97,11 @@ func (d *DevReload) snapshot() string {
 
 // ServeHTTP streams reload events.
 func (d *DevReload) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	select {
+	case <-d.stopCh:
+		return
+	default:
+	}
 	h := w.Header()
 	h.Set("Content-Type", "text/event-stream")
 	h.Set("Cache-Control", "no-cache")
@@ -110,6 +124,8 @@ func (d *DevReload) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer ping.Stop()
 	for {
 		select {
+		case <-d.stopCh:
+			return
 		case <-r.Context().Done():
 			return
 		case <-ch:

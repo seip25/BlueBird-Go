@@ -1,5 +1,5 @@
 {{ define "bluebird/partial" }}<!DOCTYPE html>
 <html lang="{{ .Page.Lang }}">
 <head>{{ template "bluebird/meta" . }}{{ block "head" . }}{{ end }}</head>
-<body data-layout="{{ .Layout }}"><main data-bb-outlet>{{ template "content" . }}{{ block "scripts" . }}{{ end }}</main></body>
+<body data-layout="{{ .Layout }}"><main data-bb-outlet><x-map :items=".Flashes" as="fl"><x-toast :type="$fl.Type" :title="$fl.Title" :description="$fl.Message" /></x-map>{{ template "content" . }}{{ block "scripts" . }}{{ end }}</main></body>
 </html>{{ end }}

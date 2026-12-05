@@ -1,9 +1,9 @@
 {{/*
   Botón / link con estilo de botón.
-  {{ template "ui/button" (dict "text" "Guardar" "type" "submit" "variant" "primary" "size" "md") }}
-  {{ template "ui/button" (dict "text" "Nuevo" "href" "/posts/new" "variant" "outline") }}
+  <x-button type="submit" variant="primary" size="md">Guardar</x-button>
+  <x-button href="/posts/new" variant="outline">Nuevo</x-button>
   variant: primary | secondary | outline | ghost | danger | success   size: sm | md | lg
-  Otros: "block" true, "attrs" (safeAttr "data-confirm=\"¿Seguro?\""), "class" "...", "id", "disabled"
+  Otros: block, :attrs='safeAttr "data-confirm=\"¿Seguro?\""', class, id, disabled
 */}}
 {{ define "ui/button" }}{{ $v := or .variant "primary" }}{{ $s := or .size "md" }}
 {{ $cls := "inline-flex items-center justify-center gap-2 rounded-xl font-semibold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50 disabled:opacity-50 disabled:pointer-events-none cursor-pointer" }}
@@ -15,6 +15,6 @@
 {{ else if eq $v "success" }}{{ $cls = print $cls " bg-emerald-600 text-white hover:bg-emerald-700 shadow-sm" }}{{ end }}
 {{ if eq $s "sm" }}{{ $cls = print $cls " px-3 py-1.5 text-xs" }}{{ else if eq $s "lg" }}{{ $cls = print $cls " px-6 py-3 text-base" }}{{ else }}{{ $cls = print $cls " px-4 py-2.5 text-sm" }}{{ end }}
 {{ if .block }}{{ $cls = print $cls " w-full" }}{{ end }}
-{{ if .href }}<a href="{{ .href }}" class="{{ $cls }} {{ .class }}"{{ with .id }} id="{{ . }}"{{ end }} {{ .attrs }}>{{ .text }}</a>
-{{ else }}<button type="{{ or .type "button" }}" class="{{ $cls }} {{ .class }}"{{ with .id }} id="{{ . }}"{{ end }}{{ if .disabled }} disabled{{ end }} {{ .attrs }}>{{ .text }}</button>{{ end }}
+{{ if .href }}<a href="{{ .href }}" class="{{ $cls }} {{ .class }}"{{ with .id }} id="{{ . }}"{{ end }} {{ .attrs }}>{{ or .slot .text }}</a>
+{{ else }}<button type="{{ or .type "button" }}" class="{{ $cls }} {{ .class }}"{{ with .id }} id="{{ . }}"{{ end }}{{ if .disabled }} disabled{{ end }} {{ .attrs }}>{{ or .slot .text }}</button>{{ end }}
 {{ end }}

@@ -1,6 +1,6 @@
 {{/*
   Campo de formulario con label, hint y error.
-  {{ template "ui/input" (dict "name" "email" "label" "Email" "type" "email" "value" ($.Old "email") "error" ($.Err "email") "required" true) }}
+  <x-input name="email" label="Email" type="email" :value='.Old "email"' :error='.Err "email"' required />
   Opciones: placeholder, hint, autocomplete, min, max, step, class, id, attrs
 */}}
 {{ define "ui/input" }}{{ $id := or .id (print "f-" .name) }}

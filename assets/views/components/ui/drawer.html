@@ -1,6 +1,6 @@
 {{/*
   <button data-drawer="#menu">Menú</button>
-  {{ template "ui/drawer" (dict "id" "menu" "side" "left" "title" "Menú" "body" (safe "<nav>…</nav>")) }}
+  <x-drawer id="menu" side="left" title="Menú"><nav>…</nav></x-drawer>
   side: left | right | top | bottom
 */}}
 {{ define "ui/drawer" }}
@@ -9,6 +9,6 @@
     <h2 class="text-lg font-semibold">{{ .title }}</h2>
     <button type="button" data-drawer-close class="text-xl leading-none text-slate-400 hover:text-slate-700" aria-label="Cerrar">&times;</button>
   </div>
-  {{ .body }}
+  {{ or .slot .body }}
 </aside>
 {{ end }}
