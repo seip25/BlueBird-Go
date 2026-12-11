@@ -38,21 +38,33 @@ func TestReactInitTypesRoutesAndUI(t *testing.T) {
 			t.Fatalf("expected %s to exist: %v", f, err)
 		}
 	}
+	viteCfg, _ := os.ReadFile("vite.config.ts")
+	if !strings.Contains(string(viteCfg), "publicDir: false") || !strings.Contains(string(viteCfg), `manifest: "manifest.json"`) {
+		t.Fatalf("unexpected vite.config.ts:\n%s", string(viteCfg))
+	}
+	tsCfg, _ := os.ReadFile("tsconfig.json")
+	if !strings.Contains(string(tsCfg), `"types": ["vite/client"]`) || strings.Contains(string(tsCfg), `"vite.config.ts"`) {
+		t.Fatalf("unexpected tsconfig.json:\n%s", string(tsCfg))
+	}
 
-	// 2. react types from Go struct
+	// 2. react types from Go struct (including model.Base and model.UUIDBase)
 	modelSrc := `package models
 import (
 	"time"
 	"github.com/seip25/bluebird-go/model"
 )
 type Product struct {
-	model.Model
+	model.Base
 	model.SoftDeletes
 	Title string ` + "`json:\"title\"`" + `
 	Price float64 ` + "`json:\"price\"`" + `
 	Note *string ` + "`json:\"note,omitempty\"`" + `
 	Tags []string ` + "`json:\"tags\"`" + `
 	PublishedAt time.Time ` + "`json:\"published_at\"`" + `
+}
+type Session struct {
+	model.UUIDBase
+	Token string ` + "`json:\"token\"`" + `
 }
 `
 	_ = os.WriteFile(filepath.Join("app", "models", "product.go"), []byte(modelSrc), 0o644)
@@ -66,23 +78,31 @@ type Product struct {
 	tsStr := string(tsBytes)
 	for _, want := range []string{
 		"export interface Product",
+		"id: number;",
+		"created_at: string;",
+		"updated_at: string;",
 		"title: string;",
 		"price: number;",
 		"note?: string | null;",
 		"tags: string[];",
 		"published_at: string;",
 		"deleted_at?: string | null;",
+		"export interface Session",
+		"id: string;",
+		"token: string;",
 	} {
 		if !strings.Contains(tsStr, want) {
 			t.Fatalf("bluebird.ts missing %q:\n%s", want, tsStr)
 		}
 	}
 
-	// 3. react routes from app/routes.go
+	// 3. react routes from app/routes.go (no trailing slash on group root "")
 	routesSrc := `package app
 import bluebird "github.com/seip25/bluebird-go"
 func Routes(a *bluebird.App) {
 	a.Get("/", nil).Name("home")
+	panel := a.Group("/dashboard")
+	panel.Get("", nil).Name("dashboard")
 	api := a.Group("/api")
 	api.Get("/products/{id}", nil).Name("products.show")
 	// bluebird:routes
@@ -96,7 +116,10 @@ func Routes(a *bluebird.App) {
 	if err != nil {
 		t.Fatalf("read routes.ts: %v", err)
 	}
-	if !strings.Contains(string(routesTS), `"products.show": "/api/products/{id}"`) || !strings.Contains(string(routesTS), "export function apiRoute") {
+	if !strings.Contains(string(routesTS), `"products.show": "/api/products/{id}"`) ||
+		!strings.Contains(string(routesTS), `"dashboard": "/dashboard"`) ||
+		strings.Contains(string(routesTS), `"/dashboard/"`) ||
+		!strings.Contains(string(routesTS), "export function apiRoute") {
 		t.Fatalf("unexpected routes.ts:\n%s", string(routesTS))
 	}
 
@@ -110,11 +133,37 @@ func Routes(a *bluebird.App) {
 		}
 	}
 
-	// 5. make:crud --react
+	// 5. make:crud --react (valid Go handler + matching routes/TSX)
 	if err := cmdMakeCrud([]string{"Order", "--react", "--yes"}); err != nil {
 		t.Fatalf("cmdMakeCrud --react: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join("resources", "react", "pages", "Orders", "Index.tsx")); err != nil {
+	handlerBytes, err := os.ReadFile(filepath.Join("app", "handlers", "orders.go"))
+	if err != nil {
+		t.Fatalf("expected app/handlers/orders.go: %v", err)
+	}
+	handlerStr := string(handlerBytes)
+	for _, want := range []string{"OrdersStore", "OrdersList", "OrdersDestroy", "bluebird.Bind", "model.Save", "model.Delete"} {
+		if !strings.Contains(handlerStr, want) {
+			t.Fatalf("orders.go missing %q:\n%s", want, handlerStr)
+		}
+	}
+	for _, bad := range []string{"BindAndValidate", "DeleteByID", "model.Update"} {
+		if strings.Contains(handlerStr, bad) {
+			t.Fatalf("orders.go must not contain %q:\n%s", bad, handlerStr)
+		}
+	}
+	idxBytes, err := os.ReadFile(filepath.Join("resources", "react", "pages", "Orders", "Index.tsx"))
+	if err != nil {
 		t.Fatalf("expected Orders/Index.tsx: %v", err)
+	}
+	if !strings.Contains(string(idxBytes), "/api/orders/") {
+		t.Fatalf("Orders/Index.tsx missing /api/orders/ delete endpoint:\n%s", string(idxBytes))
+	}
+	formBytes, err := os.ReadFile(filepath.Join("resources", "react", "pages", "Orders", "Form.tsx"))
+	if err != nil {
+		t.Fatalf("expected Orders/Form.tsx: %v", err)
+	}
+	if !strings.Contains(string(formBytes), "form.post") || strings.Contains(string(formBytes), "form.put") {
+		t.Fatalf("Orders/Form.tsx should use form.post for create and update:\n%s", string(formBytes))
 	}
 }

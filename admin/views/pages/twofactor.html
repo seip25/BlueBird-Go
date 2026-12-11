@@ -50,7 +50,7 @@
           <button type="button" data-copy="#admin-totp-secret" class="mt-2 text-xs font-medium text-muted-foreground underline underline-offset-4 hover:text-foreground cursor-pointer">Copiar clave</button>
         </div>
         <x-form :action='print .Prefix "/2fa/enable"' native class="space-y-4">
-          <x-otp-input name="code" label="Código de 6 dígitos" :error='.Err "code"' required autofocus />
+          <x-otp-input name="code" label="Código de 6 dígitos" :error='.Err "code"' required />
           <x-button type="submit" block>Verificar y activar 2FA</x-button>
         </x-form>
       </div>

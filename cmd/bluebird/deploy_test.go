@@ -177,3 +177,32 @@ func TestVersionedReleasePackagingAndRollback(t *testing.T) {
 	}
 }
 
+func TestDeployInitNonInteractiveYes(t *testing.T) {
+	tmp := t.TempDir()
+	origWD, _ := os.Getwd()
+	if err := os.Chdir(tmp); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chdir(origWD) }()
+
+	if err := os.WriteFile("go.mod", []byte("module app\n\ngo 1.25\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := cmdDeployInit([]string{"--yes", "--domain", "app.test", "--ssh", "ubuntu@1.2.3.4"}); err != nil {
+		t.Fatalf("cmdDeployInit --yes: %v", err)
+	}
+
+	parsed, err := parseDeployConfig(filepath.Join(tmp, "deploy", "config.env"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsed.Domain != "app.test" || parsed.SSH != "ubuntu@1.2.3.4" || parsed.Mode != "ssh" || parsed.Proxy != "nginx" || !parsed.Certbot {
+		t.Fatalf("unexpected non-interactive config: %+v", parsed)
+	}
+	for _, f := range []string{"config.env", "app.service", "nginx.conf", "setup.sh", "deploy.sh", "rollback.sh", ".env.production", "README.md"} {
+		if _, err := os.Stat(filepath.Join(tmp, "deploy", f)); err != nil {
+			t.Errorf("missing deploy/%s: %v", f, err)
+		}
+	}
+}
+

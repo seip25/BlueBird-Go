@@ -148,7 +148,7 @@ type i18nReport struct {
 
 var (
 	tCallGoRE   = regexp.MustCompile(`\.T\(\s*"([a-zA-Z0-9_.\-]+)"`)
-	tCallHTMLRE = regexp.MustCompile(`(?:\.T|t)\s+"([a-zA-Z0-9_.\-]+)"`)
+	tCallHTMLRE = regexp.MustCompile(`(?:\$?\.T|(?:\{\{-?\s*|\(\s*)t)\s+"([a-zA-Z0-9_.\-]+)"`)
 )
 
 func checkI18n(dir string) (*i18nReport, error) {
@@ -219,11 +219,14 @@ func checkI18n(dir string) (*i18nReport, error) {
 			if err != nil {
 				return nil
 			}
-			for _, m := range tCallGoRE.FindAllSubmatch(b, -1) {
-				referenced[string(m[1])] = true
-			}
-			for _, m := range tCallHTMLRE.FindAllSubmatch(b, -1) {
-				referenced[string(m[1])] = true
+			if ext == ".go" {
+				for _, m := range tCallGoRE.FindAllSubmatch(b, -1) {
+					referenced[string(m[1])] = true
+				}
+			} else {
+				for _, m := range tCallHTMLRE.FindAllSubmatch(b, -1) {
+					referenced[string(m[1])] = true
+				}
 			}
 			return nil
 		})

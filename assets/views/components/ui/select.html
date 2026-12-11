@@ -5,7 +5,7 @@
 {{ define "ui/select" }}{{ $id := or .id (print "f-" .name) }}{{ $val := .value }}
 <div class="space-y-2 {{ .class }}">
   {{ with .label }}<label for="{{ $id }}" class="block text-sm font-medium leading-none text-foreground">{{ . }}{{ if $.required }} <span class="text-destructive">*</span>{{ end }}</label>{{ end }}
-  <select id="{{ $id }}" name="{{ .name }}" {{ if .required }}required{{ end }} {{ if .disabled }}disabled{{ end }} {{ if .error }}aria-invalid="true" aria-describedby="{{ $id }}-error"{{ end }} {{ .attrs }}
+  <select id="{{ $id }}" name="{{ .name }}" {{ if .required }}required{{ end }} {{ if .disabled }}disabled{{ end }} {{ if .error }}aria-invalid="true" aria-describedby="{{ $id }}-error"{{ end }}{{ with .attrs }} {{ . }}{{ end }}
     class="flex h-10 w-full rounded-lg border bg-background px-3 py-2 text-sm text-foreground shadow-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-1 focus-visible:ring-offset-background disabled:cursor-not-allowed disabled:opacity-50 {{ if .error }}border-destructive focus-visible:ring-destructive/30{{ else }}border-input focus-visible:border-ring focus-visible:ring-ring/20{{ end }}">
     {{ with .placeholder }}<option value="">{{ . }}</option>{{ end }}
     {{ range .options }}{{ if eq (printf "%T" .) "string" }}<option value="{{ . }}"{{ if eq (print .) (print $val) }} selected{{ end }}>{{ . }}</option>{{ else }}<option value="{{ .value }}"{{ if eq (print .value) (print $val) }} selected{{ end }}>{{ .label }}</option>{{ end }}{{ end }}

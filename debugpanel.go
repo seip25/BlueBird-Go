@@ -148,12 +148,12 @@ button:hover{background:#18181b}
   <h1>BlueBird Debug Panel <span class="badge">APP_DEBUG=true</span></h1>
   <div style="display:flex;gap:8px;align-items:center">
     <span class="badge">{{ len .Entries }} requests</span>
-    <button onclick="location.reload()">Refrescar</button>
+    <button onclick="location.reload()">Refresh</button>
   </div>
 </header>
 <main>
 {{ if not .Entries }}
-  <div class="card" style="padding:32px;text-align:center;color:var(--muted)">Todavía no hay requests registrados. Navegá tu app y recargá esta página.</div>
+  <div class="card" style="padding:32px;text-align:center;color:var(--muted)">No requests recorded yet. Browse your app and reload this page.</div>
 {{ else }}
   {{ range .Entries }}
   <div class="card">

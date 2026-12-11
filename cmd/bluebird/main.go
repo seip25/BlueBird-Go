@@ -101,6 +101,14 @@ func main() {
 	}
 	name := args[0]
 	args = args[1:]
+	switch name {
+	case "--help", "-h":
+		help()
+		return
+	case "--version", "-v":
+		fmt.Println("bluebird", cliVersion())
+		return
+	}
 	// "make model X" → "make:model X", "migrate status" → "migrate:status".
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
 		joined := name + ":" + args[0]

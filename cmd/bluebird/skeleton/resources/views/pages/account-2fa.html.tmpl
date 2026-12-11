@@ -14,7 +14,7 @@
         </x-map>
       </div>
       <x-slot name="footer">
-        <x-button type="button" variant="outline" size="sm" :attrs='safeAttr "data-copy=\"#user-recovery-codes\""'>Copiar códigos</x-button>
+        <x-button type="button" variant="outline" size="sm" :attrs='safeAttr "data-copy=\"#user-recovery-codes\""'>{{ .T "auth.2fa.copy_codes" }}</x-button>
       </x-slot>
     </x-card>
   {{ end }}
@@ -22,7 +22,7 @@
   {{ if .enabled }}
     <x-card :title='.T "auth.2fa.active_title"' :description='.T "auth.2fa.active_desc"'>
       <div class="mb-4">
-        <x-badge tone="success" dot>Google Authenticator activo</x-badge>
+        <x-badge tone="success" dot>{{ .T "auth.2fa.active_badge" }}</x-badge>
       </div>
       <x-form action="/account/2fa/disable" native class="space-y-4">
         <x-otp-input name="code" :label='.T "auth.2fa.code"' :error='.Err "code"' required />
@@ -38,7 +38,7 @@
         <div class="rounded-lg border border-border bg-muted/40 p-3 text-center">
           <p class="text-xs text-muted-foreground">{{ .T "auth.2fa.manual_key" }}</p>
           <p id="user-totp-secret" class="mt-1 select-all font-mono text-sm font-bold tracking-widest">{{ .secret }}</p>
-          <button type="button" data-copy="#user-totp-secret" class="mt-2 text-xs font-medium text-muted-foreground underline underline-offset-4 hover:text-foreground cursor-pointer">Copiar clave</button>
+          <button type="button" data-copy="#user-totp-secret" class="mt-2 text-xs font-medium text-muted-foreground underline underline-offset-4 hover:text-foreground cursor-pointer">{{ .T "auth.2fa.copy_key" }}</button>
         </div>
         <x-form action="/account/2fa/enable" native class="space-y-4">
           <x-otp-input name="code" :label='.T "auth.2fa.code"' :error='.Err "code"' required />

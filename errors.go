@@ -139,7 +139,7 @@ func newPanicError(v any) error {
 
 var frameworkMessages = map[string]map[string]string{
 	"es": {
-		"bluebird.home": "Volver al inicio", "bluebird.back": "Volver",
+		"bluebird.home": "Volver al inicio", "bluebird.back": "Volver", "bluebird.retry": "Reintentar",
 		"bluebird.validation": "Revisá los datos ingresados",
 		"bluebird.http.400":   "La solicitud no es válida.",
 		"bluebird.http.401":   "Necesitás iniciar sesión.",
@@ -159,7 +159,7 @@ var frameworkMessages = map[string]map[string]string{
 		"bluebird.title.401":  "No autorizado",
 	},
 	"en": {
-		"bluebird.home": "Back to home", "bluebird.back": "Go back",
+		"bluebird.home": "Back to home", "bluebird.back": "Go back", "bluebird.retry": "Retry",
 		"bluebird.validation": "Please check the highlighted fields",
 		"bluebird.http.400":   "The request is not valid.",
 		"bluebird.http.401":   "You need to sign in.",

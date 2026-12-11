@@ -13,8 +13,8 @@
       {{ end }}
     </div>
     <div class="flex items-center gap-2">
-      <button type="button" onclick="window.dispatchEvent(new KeyboardEvent('keydown',{key:'k',ctrlKey:true,metaKey:true}))" class="hidden h-9 items-center gap-2 rounded-lg border border-input bg-background px-2.5 text-xs text-muted-foreground transition hover:bg-accent hover:text-accent-foreground sm:inline-flex cursor-pointer" aria-label="Paleta de comandos">
-        <span>Buscar</span>
+      <button type="button" onclick="window.dispatchEvent(new KeyboardEvent('keydown',{key:'k',ctrlKey:true,metaKey:true}))" class="hidden h-9 items-center gap-2 rounded-lg border border-input bg-background px-2.5 text-xs text-muted-foreground transition hover:bg-accent hover:text-accent-foreground sm:inline-flex cursor-pointer" aria-label="{{ .T "nav.command_palette" }}">
+        <span>{{ .T "nav.search" }}</span>
         <kbd class="rounded border border-border bg-muted px-1 font-mono text-[10px]">Ctrl K</kbd>
       </button>
       <x-theme-toggle />

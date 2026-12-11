@@ -402,9 +402,9 @@ func renderCustomModel(d tplData, fields []modelFieldSpec) []byte {
 	b.WriteString("\t\"github.com/seip25/bluebird-go/model\"\n)\n\n")
 	fmt.Fprintf(&b, "type %s struct {\n", d.Type)
 	if d.UUID {
-		b.WriteString("\tmodel.UUIDModel\n")
+		b.WriteString("\tmodel.UUIDBase\n")
 	} else {
-		b.WriteString("\tmodel.Model\n")
+		b.WriteString("\tmodel.Base\n")
 	}
 	if d.Soft {
 		b.WriteString("\tmodel.SoftDeletes\n")

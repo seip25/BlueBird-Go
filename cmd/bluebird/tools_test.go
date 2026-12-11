@@ -29,7 +29,14 @@ func TestI18nCheckDetectsMissingAndUndefined(t *testing.T) {
 
 	_ = os.WriteFile(filepath.Join(dir, "resources", "lang", "es.json"), []byte(`{"home":{"title":"Inicio","sub":"Hola"}}`), 0o644)
 	_ = os.WriteFile(filepath.Join(dir, "resources", "lang", "en.json"), []byte(`{"home":{"title":"Home"}}`), 0o644)
-	_ = os.WriteFile(filepath.Join(dir, "resources", "views", "pages", "home.html"), []byte(`<h1>{{ .T "home.title" }}</h1><p>{{ .T "orphan.key" }}</p>`), 0o644)
+	_ = os.WriteFile(filepath.Join(dir, "resources", "views", "pages", "home.html"), []byte(`
+		<h1>{{ .T "home.title" }}</h1>
+		<p>{{ .T "orphan.key" }}</p>
+		<span>{{ t "home.title" }}</span>
+		{{ $id := or .id (print "f-" .name) }}
+		{{ $v := default "default" .variant }}
+		<x-select :options='list "user" "admin"' />
+	`), 0o644)
 
 	rep, err := checkI18n(dir)
 	if err != nil {
@@ -39,7 +46,7 @@ func TestI18nCheckDetectsMissingAndUndefined(t *testing.T) {
 		t.Fatalf("expected en missing home.sub, got %+v", rep.MissingByLang)
 	}
 	if len(rep.UndefinedRefs) != 1 || rep.UndefinedRefs[0] != "orphan.key" {
-		t.Fatalf("expected undefined orphan.key, got %+v", rep.UndefinedRefs)
+		t.Fatalf("expected undefined orphan.key without false positives, got %+v", rep.UndefinedRefs)
 	}
 }
 

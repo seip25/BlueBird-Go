@@ -13,6 +13,8 @@ import (
 	"testing"
 	"testing/fstest"
 	"time"
+
+	"github.com/seip25/bluebird-go/assets"
 )
 
 func TestFormatNumAndMoney(t *testing.T) {
@@ -319,5 +321,61 @@ func TestDevReloadWatchAndStop(t *testing.T) {
 	case <-eof:
 	case <-time.After(2 * time.Second):
 		t.Fatal("DevReload SSE stream did not close on Start context cancellation")
+	}
+}
+
+func TestUIComponentsNoZgotmplZAndFaviconDetection(t *testing.T) {
+	appViews := fstest.MapFS{
+		"layouts/base.html": {Data: []byte(`<!DOCTYPE html><html><head>{{ template "bluebird/meta" . }}</head><body>{{ template "content" . }}</body></html>`)},
+		"pages/form.html": {Data: []byte(`
+			<x-input name="email" label="Email" />
+			<x-input name="nick" :attrs='safeAttr "data-x=\"1\""' />
+			<x-button type="submit">Send</x-button>
+			<x-button href="/go" :attrs='safeAttr "data-x=\"2\""'>Go</x-button>
+			<x-select name="role" :options='list "user" "admin"' />
+			<x-textarea name="bio" />
+			<x-checkbox name="ok" label="Ok" />
+			<x-switch name="sw" label="Sw" />
+			<x-otp-input name="code" />
+		`)},
+	}
+	pubFS := fstest.MapFS{
+		"favicon.svg": {Data: []byte(`<svg xmlns="http://www.w3.org/2000/svg"></svg>`)},
+	}
+
+	eng := New(Config{
+		Sources: []fs.FS{appViews, assets.Views()},
+		Public:  pubFS,
+	})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/form", nil)
+	if err := eng.Render(rec, req, "form", map[string]any{
+		"CSRFToken": "tok",
+		"CSPNonce":  "",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	body := rec.Body.String()
+	lower := strings.ToLower(body)
+	if strings.Contains(lower, "zgotmplz") {
+		t.Fatalf("rendered HTML contains zgotmplz:\n%s", body)
+	}
+	for _, want := range []string{`data-x="1"`, `data-x="2"`, `<link rel="icon" href="/favicon.svg?v=`} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("rendered HTML missing %q:\n%s", want, body)
+		}
+	}
+
+	// When public/ has no favicon.*, do not emit a broken /favicon.ico link.
+	engNoFav := New(Config{
+		Sources: []fs.FS{appViews, assets.Views()},
+		Public:  fstest.MapFS{},
+	})
+	rec2 := httptest.NewRecorder()
+	if err := engNoFav.Render(rec2, req, "form", map[string]any{"CSRFToken": "tok"}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(rec2.Body.String(), `<link rel="icon"`) {
+		t.Fatalf("expected no <link rel=\"icon\"> when public/ has no favicon, got:\n%s", rec2.Body.String())
 	}
 }

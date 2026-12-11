@@ -2,7 +2,7 @@
 {{ define "ui/textarea" }}{{ $id := or .id (print "f-" .name) }}
 <div class="space-y-2 {{ .class }}">
   {{ with .label }}<label for="{{ $id }}" class="block text-sm font-medium leading-none text-foreground">{{ . }}{{ if $.required }} <span class="text-destructive">*</span>{{ end }}</label>{{ end }}
-  <textarea id="{{ $id }}" name="{{ .name }}" rows="{{ or .rows 4 }}" {{ with .placeholder }}placeholder="{{ . }}"{{ end }} {{ with .maxlength }}maxlength="{{ . }}" data-char-count="#{{ $id }}-count"{{ end }} {{ if .required }}required{{ end }} {{ if .disabled }}disabled{{ end }} {{ if .error }}aria-invalid="true" aria-describedby="{{ $id }}-error"{{ end }} {{ .attrs }}
+  <textarea id="{{ $id }}" name="{{ .name }}" rows="{{ or .rows 4 }}" {{ with .placeholder }}placeholder="{{ . }}"{{ end }} {{ with .maxlength }}maxlength="{{ . }}" data-char-count="#{{ $id }}-count"{{ end }} {{ if .required }}required{{ end }} {{ if .disabled }}disabled{{ end }} {{ if .error }}aria-invalid="true" aria-describedby="{{ $id }}-error"{{ end }}{{ with .attrs }} {{ . }}{{ end }}
     class="flex min-h-[84px] w-full rounded-lg border bg-background px-3 py-2 text-sm text-foreground shadow-xs transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-1 focus-visible:ring-offset-background disabled:cursor-not-allowed disabled:opacity-50 {{ if .error }}border-destructive focus-visible:ring-destructive/30{{ else }}border-input focus-visible:border-ring focus-visible:ring-ring/20{{ end }}">{{ .value }}</textarea>
   {{ if .maxlength }}<p id="{{ $id }}-count" class="text-right text-xs text-muted-foreground"></p>{{ end }}
   {{ with .hint }}<p class="text-xs text-muted-foreground">{{ . }}</p>{{ end }}

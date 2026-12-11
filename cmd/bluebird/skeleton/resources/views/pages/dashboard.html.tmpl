@@ -6,7 +6,7 @@
     </div>
     <div class="flex items-center gap-2">
       {{ if .HasRole "admin" }}
-        <x-button href="/admin" variant="secondary" size="sm">Panel Admin</x-button>
+        <x-button href="/admin" variant="secondary" size="sm">{{ .T "nav.admin" }}</x-button>
       {{ end }}
       <x-button href="/account/2fa" variant="outline" size="sm">{{ .T "auth.2fa.settings" }}</x-button>
     </div>

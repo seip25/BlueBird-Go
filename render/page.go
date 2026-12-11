@@ -200,7 +200,19 @@ func (p *Page) finalize(view View, e *Engine) {
 		p.Canonical = p.URL
 	}
 	if p.Icon == "" {
-		p.Icon = config.Get("APP_ICON", "favicon.ico")
+		if cfgIcon := config.Get("APP_ICON"); cfgIcon != "" {
+			p.Icon = cfgIcon
+		} else if e != nil && e.cfg.Public != nil {
+			for _, candidate := range []string{"favicon.ico", "favicon.svg", "favicon.png"} {
+				if f, err := e.cfg.Public.Open(candidate); err == nil {
+					_ = f.Close()
+					p.Icon = candidate
+					break
+				}
+			}
+		} else {
+			p.Icon = "favicon.ico"
+		}
 	}
 	if p.Theme == "" {
 		p.Theme = config.Get("APP_THEME", "system")

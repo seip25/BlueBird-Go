@@ -26,8 +26,9 @@ export default function Login({ next = "/dashboard" }: { next?: string }) {
         <p className="mt-1 text-sm text-muted-foreground">Ingresá tus credenciales para continuar.</p>
         <form onSubmit={onSubmit} className="mt-6 space-y-4">
           <div>
-            <label className="block text-sm font-medium text-foreground">Email</label>
+            <label htmlFor="f-email" className="block text-sm font-medium text-foreground">Email</label>
             <input
+              id="f-email"
               type="email"
               required
               value={form.data.email}
@@ -37,8 +38,9 @@ export default function Login({ next = "/dashboard" }: { next?: string }) {
             {form.errors.email && <p className="mt-1 text-xs text-destructive">{form.errors.email}</p>}
           </div>
           <div>
-            <label className="block text-sm font-medium text-foreground">Contraseña</label>
+            <label htmlFor="f-password" className="block text-sm font-medium text-foreground">Contraseña</label>
             <input
+              id="f-password"
               type="password"
               required
               value={form.data.password}
@@ -80,8 +82,9 @@ export default function Register() {
         <h1 className="text-xl font-semibold text-foreground">Crear cuenta</h1>
         <form onSubmit={onSubmit} className="mt-6 space-y-4">
           <div>
-            <label className="block text-sm font-medium">Nombre</label>
+            <label htmlFor="f-name" className="block text-sm font-medium">Nombre</label>
             <input
+              id="f-name"
               required
               value={form.data.name}
               onChange={(e) => form.setData("name", e.target.value)}
@@ -90,8 +93,9 @@ export default function Register() {
             {form.errors.name && <p className="mt-1 text-xs text-destructive">{form.errors.name}</p>}
           </div>
           <div>
-            <label className="block text-sm font-medium">Email</label>
+            <label htmlFor="f-email" className="block text-sm font-medium">Email</label>
             <input
+              id="f-email"
               type="email"
               required
               value={form.data.email}
@@ -101,8 +105,9 @@ export default function Register() {
             {form.errors.email && <p className="mt-1 text-xs text-destructive">{form.errors.email}</p>}
           </div>
           <div>
-            <label className="block text-sm font-medium">Contraseña</label>
+            <label htmlFor="f-password" className="block text-sm font-medium">Contraseña</label>
             <input
+              id="f-password"
               type="password"
               required
               value={form.data.password}
@@ -134,7 +139,7 @@ export default function TwoFactor() {
   const form = useForm({ code: "" });
   const onSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    await form.post("/two-factor");
+    await form.post("/login/2fa");
   };
 
   return (
@@ -143,7 +148,9 @@ export default function TwoFactor() {
         <h1 className="text-xl font-semibold">Verificación 2FA</h1>
         <p className="mt-1 text-sm text-muted-foreground">Ingresá el código de 6 dígitos de Google Authenticator o un código de recuperación.</p>
         <form onSubmit={onSubmit} className="mt-6 space-y-4">
+          <label htmlFor="f-code" className="sr-only">Código 2FA</label>
           <input
+            id="f-code"
             autoFocus
             required
             placeholder="000000"
@@ -189,7 +196,9 @@ export default function Account2FA({ enabled, secret, qrSVG, recoveryCodes }: { 
             {qrSVG && <div className="inline-block rounded-lg border border-border bg-white p-3" dangerouslySetInnerHTML={{ __html: qrSVG }} />}
             {secret && <p className="font-mono text-xs text-muted-foreground">Clave manual: {secret}</p>}
             <form onSubmit={(e) => { e.preventDefault(); void form.post("/account/2fa/enable"); }} className="flex gap-2">
+              <label htmlFor="f-code" className="sr-only">Código de 6 dígitos</label>
               <input
+                id="f-code"
                 required
                 placeholder="Código de 6 dígitos"
                 value={form.data.code}
@@ -260,100 +269,152 @@ export default function AdminDashboard({ resources = [], twoFactorEnabled = true
 }
 
 func generateReactCrud(d tplData, force bool) error {
-	// Go handler calling c.React(...)
+	findExpr := fmt.Sprintf(`id, err := c.ParamInt("id")
+	if err != nil {
+		return models.%s{}, err
+	}
+	return model.Find[models.%s](c, id)`, d.Type, d.Type)
+	if d.UUID {
+		findExpr = fmt.Sprintf(`return model.Find[models.%s](c, c.Param("id"))`, d.Type)
+	}
+
+	// Go handler calling c.React(...) and matching every route in stubs/crud_routes.tmpl.
 	handlerSrc := fmt.Sprintf(`package handlers
 
 import (
 	bluebird "github.com/seip25/bluebird-go"
 	"github.com/seip25/bluebird-go/model"
 	"github.com/seip25/bluebird-go/render"
+	"github.com/seip25/bluebird-go/table"
 
 	"%s/app/models"
 )
 
+// %sInput is what the form may change (anti mass-assignment).
+type %sInput struct {
+	Title  string `+"`"+`json:"title" validate:"trim,required,max=200" label:"Título"`+"`"+`
+	Body   string `+"`"+`json:"body" validate:"max=5000" label:"Descripción"`+"`"+`
+	Active bool   `+"`"+`json:"active"`+"`"+`
+}
+
+func (in %sInput) apply(item *models.%s) {
+	item.Title, item.Body, item.Active = in.Title, in.Body, in.Active
+}
+
+// %sIndex renders the React table page.
 func %sIndex(c *bluebird.Ctx) error {
 	items, err := model.All[models.%s](c)
 	if err != nil {
 		return err
 	}
-	return c.React("%s/Index", bluebird.M{"items": items}, render.Title("%s"))
-}
-
-func %sNew(c *bluebird.Ctx) error {
-	return c.React("%s/Form", bluebird.M{"item": models.%s{}, "isEdit": false}, render.Title("Nuevo %s"))
-}
-
-func %sCreate(c *bluebird.Ctx) error {
-	var in models.%s
-	if err := c.BindAndValidate(&in); err != nil {
-		return err
+	if items == nil {
+		items = []models.%s{}
 	}
-	if err := model.Create(c, &in); err != nil {
-		return err
-	}
-	return c.OK("Creado", in)
+	return c.React("%s/Index", bluebird.M{"items": items}, render.Title("%s"), render.NoIndex())
 }
 
-func %sEdit(c *bluebird.Ctx) error {
-	id, err := c.ParamInt("id")
+// %sList is the JSON API: /api/%s?q=&page=&limit=&sort=&dir=
+func %sList(c *bluebird.Ctx) error {
+	q := table.Parse(c.QueryValues(), table.Options{
+		Sortable: []string{"id", "title", "created_at"}, Filterable: []string{"active"},
+		DefaultSort: "id", DefaultDir: "desc", DefaultLimit: 100,
+	})
+	res, err := table.Paginate[models.%s](c, q, "title", "body")
 	if err != nil {
 		return err
 	}
-	item, err := model.Find[models.%s](c, id)
+	return c.JSON(res)
+}
+
+// %sNew renders the empty React creation form.
+func %sNew(c *bluebird.Ctx) error {
+	return c.React("%s/Form", bluebird.M{"item": models.%s{Active: true}, "isEdit": false}, render.Title("Nuevo %s"))
+}
+
+// %sStore creates a record.
+func %sStore(c *bluebird.Ctx) error {
+	in, err := bluebird.Bind[%sInput](c)
+	if err != nil {
+		return err
+	}
+	var item models.%s
+	in.apply(&item)
+	if err := model.Create(c, &item); err != nil {
+		return err
+	}
+	return c.OK("Creado", item)
+}
+
+// %sEdit renders the React edit form for a record.
+func %sEdit(c *bluebird.Ctx) error {
+	item, err := find%s(c)
 	if err != nil {
 		return err
 	}
 	return c.React("%s/Form", bluebird.M{"item": item, "isEdit": true}, render.Title("Editar %s"))
 }
 
+// %sUpdate saves changes to a record.
 func %sUpdate(c *bluebird.Ctx) error {
-	id, err := c.ParamInt("id")
+	item, err := find%s(c)
 	if err != nil {
 		return err
 	}
-	item, err := model.Find[models.%s](c, id)
+	in, err := bluebird.Bind[%sInput](c)
 	if err != nil {
 		return err
 	}
-	if err := c.BindAndValidate(item); err != nil {
-		return err
-	}
-	if err := model.Update(c, item); err != nil {
+	in.apply(&item)
+	if err := model.Save(c, &item); err != nil {
 		return err
 	}
 	return c.OK("Actualizado", item)
 }
 
-func %sDelete(c *bluebird.Ctx) error {
-	id, err := c.ParamInt("id")
+// %sDestroy deletes a record (DELETE /api/%s/{id}).
+func %sDestroy(c *bluebird.Ctx) error {
+	item, err := find%s(c)
 	if err != nil {
 		return err
 	}
-	if err := model.DeleteByID[models.%s](c, id); err != nil {
+	if err := model.Delete(c, &item); err != nil {
 		return err
 	}
 	return c.OK("Eliminado")
 }
-`, d.Module, d.Plural, d.Type, d.Plural, d.Plural,
-		d.Plural, d.Plural, d.Type, d.Type,
-		d.Plural, d.Type,
-		d.Plural, d.Type, d.Plural, d.Type,
-		d.Plural, d.Type,
-		d.Plural, d.Type)
+
+func find%s(c *bluebird.Ctx) (models.%s, error) {
+	%s
+}
+`,
+		d.Module,
+		d.Var, d.Var,
+		d.Var, d.Type,
+		d.Plural, d.Plural, d.Type, d.Type, d.Plural, d.Plural,
+		d.Plural, d.Table, d.Plural, d.Type,
+		d.Plural, d.Plural, d.Plural, d.Type, d.Type,
+		d.Plural, d.Plural, d.Var, d.Type,
+		d.Plural, d.Plural, d.Type, d.Plural, d.Type,
+		d.Plural, d.Plural, d.Type, d.Var,
+		d.Plural, d.Table, d.Plural, d.Type,
+		d.Type, d.Type, findExpr,
+	)
 
 	indexTSX := fmt.Sprintf(`import React from "react";
 import { Link, http, visit } from "@bluebird";
 
 export interface %sItem {
   id: number | string;
-  name?: string;
+  title?: string;
+  body?: string;
+  active?: boolean;
   [key: string]: unknown;
 }
 
 export default function %sIndex({ items = [] }: { items?: %sItem[] }) {
   const remove = async (id: number | string) => {
     if (!confirm("¿Eliminar este registro?")) return;
-    await http("/%s/" + id, { method: "DELETE" });
+    await http("/api/%s/" + id, { method: "DELETE" });
     await visit("/%s", { replace: true });
   };
 
@@ -370,18 +431,20 @@ export default function %sIndex({ items = [] }: { items?: %sItem[] }) {
           <thead className="border-b border-border bg-muted/40 text-xs text-muted-foreground">
             <tr>
               <th className="px-4 py-3">ID</th>
-              <th className="px-4 py-3">Nombre</th>
+              <th className="px-4 py-3">Título</th>
+              <th className="px-4 py-3">Activo</th>
               <th className="px-4 py-3 text-right">Acciones</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-border">
             {items.length === 0 ? (
-              <tr><td colSpan={3} className="px-4 py-8 text-center text-muted-foreground">Sin registros.</td></tr>
+              <tr><td colSpan={4} className="px-4 py-8 text-center text-muted-foreground">Sin registros.</td></tr>
             ) : items.map((item) => (
               <tr key={String(item.id)} className="hover:bg-muted/30">
                 <td className="px-4 py-3 font-mono text-xs">{String(item.id)}</td>
-                <td className="px-4 py-3 font-medium">{String(item.name ?? "")}</td>
-                <td className="px-4 py-3 text-right space-x-2">
+                <td className="px-4 py-3 font-medium">{String(item.title ?? "")}</td>
+                <td className="px-4 py-3 text-muted-foreground">{item.active ? "Sí" : "No"}</td>
+                <td className="px-4 py-3 text-right space-x-3">
                   <Link href={`+"`/%s/${item.id}/edit`"+`} className="text-primary hover:underline">Editar</Link>
                   <button type="button" onClick={() => void remove(item.id)} className="text-destructive hover:underline">Eliminar</button>
                 </td>
@@ -399,12 +462,16 @@ export default function %sIndex({ items = [] }: { items?: %sItem[] }) {
 import { Link, useForm, visit } from "@bluebird";
 
 export default function %sForm({ item = {}, isEdit = false }: { item?: Record<string, any>; isEdit?: boolean }) {
-  const form = useForm({ name: String(item.name ?? "") });
+  const form = useForm({
+    title: String(item.title ?? ""),
+    body: String(item.body ?? ""),
+    active: item.active === undefined ? true : Boolean(item.active),
+  });
 
   const onSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isEdit && item.id) {
-      await form.put("/%s/" + item.id);
+      await form.post("/%s/" + item.id);
     } else {
       await form.post("/%s");
     }
@@ -419,15 +486,37 @@ export default function %sForm({ item = {}, isEdit = false }: { item?: Record<st
       </div>
       <form onSubmit={onSubmit} className="rounded-xl border border-border bg-card p-6 space-y-4">
         <div>
-          <label className="block text-sm font-medium">Nombre</label>
+          <label htmlFor="f-title" className="block text-sm font-medium">Título</label>
           <input
+            id="f-title"
             required
-            value={form.data.name}
-            onChange={(e) => form.setData("name", e.target.value)}
+            value={form.data.title}
+            onChange={(e) => form.setData("title", e.target.value)}
             className="mt-1 h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
           />
-          {form.errors.name && <p className="mt-1 text-xs text-destructive">{form.errors.name}</p>}
+          {form.errors.title && <p className="mt-1 text-xs text-destructive">{form.errors.title}</p>}
         </div>
+        <div>
+          <label htmlFor="f-body" className="block text-sm font-medium">Descripción</label>
+          <textarea
+            id="f-body"
+            rows={4}
+            value={form.data.body}
+            onChange={(e) => form.setData("body", e.target.value)}
+            className="mt-1 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+          />
+          {form.errors.body && <p className="mt-1 text-xs text-destructive">{form.errors.body}</p>}
+        </div>
+        <label htmlFor="f-active" className="flex items-center gap-2 text-sm cursor-pointer">
+          <input
+            id="f-active"
+            type="checkbox"
+            checked={form.data.active}
+            onChange={(e) => form.setData("active", e.target.checked)}
+            className="h-4 w-4 rounded border-input"
+          />
+          <span>Activo</span>
+        </label>
         <div className="flex justify-end gap-2">
           <Link href="/%s" className="inline-flex h-9 items-center rounded-md border border-border px-4 text-sm">Cancelar</Link>
           <button type="submit" disabled={form.processing} className="h-9 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground">

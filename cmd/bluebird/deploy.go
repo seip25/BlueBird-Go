@@ -166,9 +166,75 @@ func cmdDeployInit(args []string) error {
 	if _, err := projectModule(); err != nil {
 		return err
 	}
-	d, err := runDeployWizard(defaultPrompter, projectName())
-	if err != nil {
+	fset := flag.NewFlagSet("deploy:init", flag.ContinueOnError)
+	yes := fset.Bool("yes", false, "skip interactive prompts and use defaults/flags")
+	fset.BoolVar(yes, "y", false, "skip interactive prompts and use defaults/flags")
+	localMode := fset.Bool("local", false, "configure local VPS mode instead of SSH")
+	domain := fset.String("domain", "example.com", "primary domain")
+	www := fset.Bool("www", false, "also include www.<domain>")
+	sshTarget := fset.String("ssh", "", "SSH server (user@host or user@host:port)")
+	name := projectName()
+	remotePath := fset.String("path", "/var/www/"+name, "deployment folder on server")
+	appUser := fset.String("user", name, "system user running the app")
+	port := fset.String("port", "8000", "internal app port")
+	arch := fset.String("arch", "amd64", "server architecture (amd64 | arm64)")
+	proxy := fset.String("proxy", "nginx", "reverse proxy (nginx | caddy | none)")
+	email := fset.String("email", "", "email for Let's Encrypt")
+	noSystemd := fset.Bool("no-systemd", false, "disable systemd service setup")
+	noCertbot := fset.Bool("no-certbot", false, "disable Certbot SSL setup")
+	noUFW := fset.Bool("no-ufw", false, "disable UFW firewall setup")
+	noMigrate := fset.Bool("no-migrate", false, "disable running migrations during deploy")
+	seed := fset.Bool("seed", false, "run seeds on first deploy")
+	if err := fset.Parse(args); err != nil {
 		return err
+	}
+
+	var (
+		d   deployConfig
+		err error
+	)
+	if *yes {
+		mode := "ssh"
+		sshVal := strings.TrimSpace(*sshTarget)
+		if *localMode {
+			mode = "local"
+			sshVal = ""
+		} else if sshVal == "" {
+			sshVal = "root@" + *domain
+		}
+		proxyVal := strings.ToLower(strings.TrimSpace(*proxy))
+		if proxyVal == "" {
+			proxyVal = "nginx"
+		}
+		emailVal := strings.TrimSpace(*email)
+		if emailVal == "" {
+			emailVal = "admin@" + *domain
+		}
+		d = deployConfig{
+			Name:         name,
+			Mode:         mode,
+			Domain:       *domain,
+			WWW:          *www,
+			SSH:          sshVal,
+			Path:         *remotePath,
+			User:         *appUser,
+			Port:         *port,
+			Arch:         *arch,
+			Proxy:        proxyVal,
+			Email:        emailVal,
+			Systemd:      !*noSystemd,
+			Certbot:      proxyVal == "nginx" && !*noCertbot,
+			UFW:          !*noUFW,
+			Migrate:      !*noMigrate,
+			Seed:         *seed,
+			Key:          config.GenerateKey(),
+			KeepReleases: 5,
+		}
+	} else {
+		d, err = runDeployWizard(defaultPrompter, name)
+		if err != nil {
+			return err
+		}
 	}
 	if err := writeDeployFiles(d); err != nil {
 		return err
@@ -184,7 +250,7 @@ func cmdDeployInit(args []string) error {
   6. Logs en vivo:                          bluebird deploy:logs -f
   7. Backup de base remota:                 bluebird deploy:backup --download
 `)
-	if isInteractiveTerminal() {
+	if !*yes && isInteractiveTerminal() {
 		runSetupNow := defaultPrompter.askBool("¿Preparar el servidor ahora?", false)
 		runDeployNow := defaultPrompter.askBool("¿Desplegar ahora?", false)
 		if runSetupNow && !runDeployNow {

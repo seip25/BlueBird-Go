@@ -755,17 +755,18 @@ function bbConfirm(opts) {
 }
 
 function bbCreateCommandPalette() {
+  const isEn = (document.documentElement.lang || "").toLowerCase().startsWith("en");
   const backdrop = document.createElement("div");
   backdrop.className = "bb-command-backdrop hidden fixed inset-0 z-[9998] bg-black/50 backdrop-blur-sm flex items-start justify-center pt-[12vh] p-4";
-  backdrop.innerHTML = `<div class="bg-popover text-popover-foreground border border-border rounded-xl shadow-2xl max-w-xl w-full overflow-hidden" role="dialog" aria-modal="true" aria-label="Command palette">
+  backdrop.innerHTML = `<div class="bg-popover text-popover-foreground border border-border rounded-xl shadow-2xl max-w-xl w-full overflow-hidden" role="dialog" aria-modal="true" aria-label="${isEn ? "Command palette" : "Paleta de comandos"}">
       <div class="flex items-center gap-3 px-4 py-3 border-b border-border">
         <svg class="h-4 w-4 text-muted-foreground shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-        <input type="text" class="command-input flex-1 bg-transparent text-sm text-foreground placeholder:text-muted-foreground focus:outline-none" placeholder="Buscar páginas o comandos…" aria-label="Buscar" />
+        <input type="text" class="command-input flex-1 bg-transparent text-sm text-foreground placeholder:text-muted-foreground focus:outline-none" placeholder="${isEn ? "Search pages or commands…" : "Buscar páginas o comandos…"}" aria-label="${isEn ? "Search" : "Buscar"}" />
         <kbd class="px-1.5 py-0.5 text-[10px] font-mono font-medium rounded border border-border bg-muted text-muted-foreground">ESC</kbd>
       </div>
       <div class="command-list max-h-80 overflow-y-auto p-1.5 space-y-0.5"></div>
       <div class="flex items-center justify-between border-t border-border bg-muted/40 px-3.5 py-2 text-[11px] text-muted-foreground">
-        <span>↑↓ navegar · ↵ abrir</span>
+        <span class="command-hint">${isEn ? "↑↓ navigate · ↵ open" : "↑↓ navegar · ↵ abrir"}</span>
         <span>Ctrl+K / ⌘K</span>
       </div>
     </div>`;
@@ -802,7 +803,14 @@ function bbCreateCommandPalette() {
   const input = backdrop.querySelector(".command-input");
   input.addEventListener("input", () => {
     const q = input.value.toLowerCase().trim();
-    backdrop.querySelectorAll(".command-item").forEach((i) => (i.style.display = i.textContent.toLowerCase().includes(q) ? "flex" : "none"));
+    let shown = 0;
+    backdrop.querySelectorAll(".command-item").forEach((i) => {
+      const match = i.textContent.toLowerCase().includes(q);
+      i.style.display = match ? "flex" : "none";
+      if (match) shown++;
+    });
+    const emptyEl = backdrop.querySelector(".command-empty");
+    if (emptyEl) emptyEl.classList.toggle("hidden", shown > 0);
     setActive(0);
   });
   input.addEventListener("keydown", (e) => {
@@ -825,10 +833,20 @@ function bbCreateCommandPalette() {
 
 /** Items: Bluebird.commands = [{label, href, shortcut, action}] plus every a[data-command] of the page. */
 function bbFillCommands(backdrop) {
+  const isEn = (document.documentElement.lang || "").toLowerCase().startsWith("en");
+  const dialog = backdrop.querySelector("[role=dialog]");
+  if (dialog) dialog.setAttribute("aria-label", isEn ? "Command palette" : "Paleta de comandos");
+  const input = backdrop.querySelector(".command-input");
+  if (input) {
+    input.placeholder = isEn ? "Search pages or commands…" : "Buscar páginas o comandos…";
+    input.setAttribute("aria-label", isEn ? "Search" : "Buscar");
+  }
+  const hint = backdrop.querySelector(".command-hint");
+  if (hint) hint.textContent = isEn ? "↑↓ navigate · ↵ open" : "↑↓ navegar · ↵ abrir";
   const list = backdrop.querySelector(".command-list");
   const items = (window.Bluebird.commands || []).slice();
   document.querySelectorAll("a[data-command]").forEach((a) => items.push({ label: a.getAttribute("data-command") || a.textContent.trim(), href: a.getAttribute("href") }));
-  if (!items.length) items.push({ label: "Inicio", href: "/" });
+  if (!items.length) items.push({ label: isEn ? "Home" : "Inicio", href: "/" });
   const seen = new Set();
   const filtered = items.filter((i) => {
     const key = i.href || i.label;
@@ -837,12 +855,14 @@ function bbFillCommands(backdrop) {
     return true;
   });
   backdrop._bbItems = filtered;
-  list.innerHTML = filtered
-    .map(
-      (i, idx) =>
-        `<div class="command-item flex items-center justify-between px-3 py-2 rounded-lg text-sm font-medium text-foreground hover:bg-accent hover:text-accent-foreground cursor-pointer transition-colors ${idx === 0 ? "bg-accent text-accent-foreground" : ""}" data-idx="${idx}" data-active="${idx === 0 ? "1" : "0"}" data-href="${bbEscapeAttr(i.href || "")}"><span>${bbEscapeHtml(i.label)}</span><kbd class="text-[11px] font-mono text-muted-foreground">${bbEscapeHtml(i.shortcut || "↵")}</kbd></div>`
-    )
-    .join("");
+  list.innerHTML =
+    filtered
+      .map(
+        (i, idx) =>
+          `<div class="command-item flex items-center justify-between px-3 py-2 rounded-lg text-sm font-medium text-foreground hover:bg-accent hover:text-accent-foreground cursor-pointer transition-colors ${idx === 0 ? "bg-accent text-accent-foreground" : ""}" data-idx="${idx}" data-active="${idx === 0 ? "1" : "0"}" data-href="${bbEscapeAttr(i.href || "")}"><span>${bbEscapeHtml(i.label)}</span><kbd class="text-[11px] font-mono text-muted-foreground">${bbEscapeHtml(i.shortcut || "↵")}</kbd></div>`
+      )
+      .join("") +
+    `<div class="command-empty hidden px-3 py-6 text-center text-sm text-muted-foreground">${isEn ? "No results found." : "Sin resultados."}</div>`;
 }
 
 /* Drawer ───────────────────────────────────────────────────────────────────
@@ -2340,7 +2360,10 @@ class BBDataTable {
           const res = await Http(this.options.deleteUrl.replace("{id}", encodeURIComponent(id)), "DELETE");
           this.options.data = this.options.data.filter((d) => String(d[this.options.idKey]) !== String(id));
           this.applyFilter();
-          bb("toast", { title: "Eliminado", description: (res && res.message) || "", type: "success" });
+          const title = "Eliminado";
+          const msg = (res && res.message) ? String(res.message).trim() : "";
+          const description = msg && msg.toLowerCase() !== title.toLowerCase() ? msg : "";
+          bb("toast", { title, description, type: "success" });
         } catch (err) {
           bb("toast", { title: "Error", description: err.message, type: "error" });
         }

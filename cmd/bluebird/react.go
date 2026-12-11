@@ -239,15 +239,15 @@ func parseGoStructsToTS(filePath string) ([]tsInterface, error) {
 				if len(f.Names) == 0 {
 					emb := exprString(f.Type)
 					switch {
-					case strings.HasSuffix(emb, "Model"):
+					case strings.HasSuffix(emb, "UUIDBase"), strings.HasSuffix(emb, "UUIDModel"):
 						fields = append(fields,
-							tsField{Name: "id", Type: "number"},
+							tsField{Name: "id", Type: "string"},
 							tsField{Name: "created_at", Type: "string"},
 							tsField{Name: "updated_at", Type: "string"},
 						)
-					case strings.HasSuffix(emb, "UUIDModel"):
+					case strings.HasSuffix(emb, "Base"), strings.HasSuffix(emb, "Model"):
 						fields = append(fields,
-							tsField{Name: "id", Type: "string"},
+							tsField{Name: "id", Type: "number"},
 							tsField{Name: "created_at", Type: "string"},
 							tsField{Name: "updated_at", Type: "string"},
 						)
@@ -527,7 +527,13 @@ func parseRoutesFile(filePath string) ([]parsedRoute, error) {
 		}
 		p := strings.Trim(lit.Value, `"`)
 		if pref := groupPrefixes[exprString(sel.X)]; pref != "" {
-			p = strings.TrimRight(pref, "/") + "/" + strings.TrimLeft(p, "/")
+			cleanPref := strings.TrimRight(pref, "/")
+			cleanSub := strings.TrimLeft(p, "/")
+			if cleanSub == "" {
+				p = cleanPref
+			} else {
+				p = cleanPref + "/" + cleanSub
+			}
 		}
 		if p == "" {
 			p = "/"
@@ -599,15 +605,16 @@ func reactPackageJSON(name string, ts bool) string {
 func reactViteConfig(ext string) string {
 	return fmt.Sprintf(`import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
-import path from "path";
+import { fileURLToPath, URL } from "node:url";
 
 export default defineConfig({
   plugins: [react()],
   base: "/build/",
+  publicDir: false,
   resolve: {
     alias: {
-      "@bluebird": path.resolve(__dirname, "resources/react/client/bluebird.%s"),
-      "@": path.resolve(__dirname, "resources/react"),
+      "@bluebird": fileURLToPath(new URL("./resources/react/client/bluebird.%s", import.meta.url)),
+      "@": fileURLToPath(new URL("./resources/react", import.meta.url)),
     },
   },
   server: {
@@ -618,7 +625,7 @@ export default defineConfig({
   build: {
     outDir: "public/build",
     emptyOutDir: true,
-    manifest: true,
+    manifest: "manifest.json",
     rollupOptions: {
       input: "resources/react/main.%s",
     },
@@ -632,6 +639,7 @@ func reactTSConfig() string {
   "compilerOptions": {
     "target": "ES2022",
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "types": ["vite/client"],
     "module": "ESNext",
     "moduleResolution": "Bundler",
     "jsx": "react-jsx",
@@ -644,7 +652,7 @@ func reactTSConfig() string {
       "@/*": ["resources/react/*"]
     }
   },
-  "include": ["resources/react/**/*", "vite.config.ts"]
+  "include": ["resources/react/**/*"]
 }
 `
 }

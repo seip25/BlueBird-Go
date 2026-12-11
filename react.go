@@ -300,6 +300,19 @@ func (c *Ctx) React(component string, props M, opts ...render.Option) error {
 			compiledCSS = c.App.Views.AssetURL("css/app.css")
 		}
 	}
+	icon := config.Get("APP_ICON")
+	if icon == "" && c.App.Public != nil {
+		for _, candidate := range []string{"favicon.ico", "favicon.svg", "favicon.png"} {
+			if f, err := c.App.Public.Open(candidate); err == nil {
+				_ = f.Close()
+				icon = candidate
+				break
+			}
+		}
+	}
+	if icon != "" && c.App.Views != nil {
+		icon = c.App.Views.AssetURL(icon)
+	}
 
 	var buf bytes.Buffer
 	err = reactShellTmpl.Execute(&buf, map[string]any{
@@ -312,6 +325,7 @@ func (c *Ctx) React(component string, props M, opts ...render.Option) error {
 		"JSFiles":     jsFiles,
 		"CSSFiles":    cssFiles,
 		"CompiledCSS": compiledCSS,
+		"Icon":        icon,
 	})
 	if err != nil {
 		return fmt.Errorf("bluebird: render react shell: %w", err)
@@ -338,6 +352,7 @@ var reactShellTmpl = template.Must(template.New("bb-react-shell").Funcs(template
   <meta property="og:title" content="{{ .Page.Head.FullTitle }}">
   {{ with .Page.Head.Description }}<meta property="og:description" content="{{ . }}">{{ end }}
   {{ with .Page.Head.Image }}<meta property="og:image" content="{{ . }}">{{ end }}
+  {{ with .Icon }}<link rel="icon" href="{{ . }}">{{ end }}
   <script{{ with .CSPNonce }} nonce="{{ . }}"{{ end }}>try{var d="{{ .Page.Head.Theme }}",t=localStorage.getItem("bb-theme");if(!t){t=d==="dark"||d==="light"?d:(matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light")}if(t==="dark"){document.documentElement.classList.add("dark");document.documentElement.setAttribute("data-theme","dark")}else{document.documentElement.classList.remove("dark");document.documentElement.setAttribute("data-theme","light")}}catch(e){}</script>
   {{ with .CompiledCSS }}<link rel="stylesheet" href="{{ . }}">{{ end }}
   {{ range .CSSFiles }}<link rel="stylesheet" href="{{ . }}">{{ end }}

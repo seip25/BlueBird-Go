@@ -4,14 +4,14 @@
 */}}
 {{ define "ui/checkbox" }}
 <label class="flex cursor-pointer items-start gap-3 text-sm {{ .class }}">
-  <input type="checkbox" name="{{ .name }}" value="{{ or .value "1" }}" {{ if .checked }}checked{{ end }} {{ if .required }}required{{ end }} {{ .attrs }}
+  <input type="checkbox" name="{{ .name }}" value="{{ or .value "1" }}" {{ if .checked }}checked{{ end }} {{ if .required }}required{{ end }}{{ with .attrs }} {{ . }}{{ end }}
     class="mt-0.5 h-4 w-4 rounded border-input accent-primary focus-visible:ring-2 focus-visible:ring-ring">
   <span><span class="font-medium text-foreground">{{ .label }}</span>{{ with .description }}<span class="block text-xs text-muted-foreground">{{ . }}</span>{{ end }}</span>
 </label>
 {{ end }}
 {{ define "ui/switch" }}
 <label class="inline-flex cursor-pointer items-center gap-3 text-sm {{ .class }}">
-  <input type="checkbox" name="{{ .name }}" value="{{ or .value "1" }}" class="peer sr-only" {{ if .checked }}checked{{ end }} {{ .attrs }}>
+  <input type="checkbox" name="{{ .name }}" value="{{ or .value "1" }}" class="peer sr-only" {{ if .checked }}checked{{ end }}{{ with .attrs }} {{ . }}{{ end }}>
   <span class="relative h-5 w-9 rounded-full bg-input transition-colors after:absolute after:left-0.5 after:top-0.5 after:h-4 after:w-4 after:rounded-full after:bg-background after:shadow-xs after:transition-transform peer-checked:bg-primary peer-checked:after:translate-x-4 peer-focus-visible:ring-2 peer-focus-visible:ring-ring peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-background"></span>
   <span class="font-medium text-foreground">{{ .label }}</span>
 </label>

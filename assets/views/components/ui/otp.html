@@ -8,7 +8,7 @@
   <input id="{{ $id }}" name="{{ $name }}" type="text" inputmode="{{ if gt (int $len) 6 }}text{{ else }}numeric{{ end }}" autocomplete="one-time-code"
     {{ if le (int $len) 6 }}pattern="[0-9]*"{{ end }} maxlength="{{ $len }}" value="{{ .value }}" placeholder="{{ or .placeholder "000000" }}"
     {{ if .required }}required{{ end }} {{ if .autofocus }}autofocus{{ end }}
-    {{ if .error }}aria-invalid="true" aria-describedby="{{ $id }}-error"{{ end }} {{ .attrs }}
+    {{ if .error }}aria-invalid="true" aria-describedby="{{ $id }}-error"{{ end }}{{ with .attrs }} {{ . }}{{ end }}
     class="flex h-12 w-full rounded-lg border bg-background px-4 py-2 text-center font-mono text-2xl font-bold tracking-[0.4em] text-foreground shadow-xs transition-colors placeholder:tracking-[0.4em] placeholder:text-muted-foreground/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-1 focus-visible:ring-offset-background {{ if .error }}border-destructive focus-visible:ring-destructive/30{{ else }}border-input focus-visible:border-ring focus-visible:ring-ring/20{{ end }}">
   {{ with .hint }}<p class="text-xs text-muted-foreground">{{ . }}</p>{{ end }}
   {{ with .error }}<p id="{{ $id }}-error" class="text-xs font-medium text-destructive">{{ . }}</p>{{ else }}<p data-error-for="{{ $name }}" hidden class="text-xs font-medium text-destructive"></p>{{ end }}
