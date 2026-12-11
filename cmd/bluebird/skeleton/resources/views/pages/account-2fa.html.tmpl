@@ -1,37 +1,44 @@
 <section class="mx-auto max-w-xl space-y-6 px-4 py-12">
   <div>
-    <a href="/dashboard" class="text-sm text-slate-500 hover:underline">← {{ .T "nav.dashboard" }}</a>
-    <h1 class="mt-2 text-3xl font-black tracking-tight">{{ .T "auth.2fa.settings" }}</h1>
-    <p class="mt-1 text-sm text-slate-500">{{ .T "auth.2fa.settings_hint" }}</p>
+    <a href="/dashboard" class="text-xs font-medium text-muted-foreground transition hover:text-foreground">← {{ .T "nav.dashboard" }}</a>
+    <h1 class="mt-1.5 text-2xl font-bold tracking-tight">{{ .T "auth.2fa.settings" }}</h1>
+    <p class="mt-1 text-sm text-muted-foreground">{{ .T "auth.2fa.settings_hint" }}</p>
   </div>
 
   {{ if .justEnabled }}
     <x-alert tone="success" :title='.T "auth.2fa.enabled_title"'>{{ .T "auth.2fa.recovery_once" }}</x-alert>
     <x-card :title='.T "auth.2fa.recovery_title"'>
-      <div class="grid grid-cols-2 gap-2 font-mono text-sm">
+      <div id="user-recovery-codes" class="grid grid-cols-2 gap-2 font-mono text-sm">
         <x-map :items=".recoveryCodes" as="rc">
-          <div class="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-center dark:border-slate-800 dark:bg-slate-950">{{ $rc }}</div>
+          <div class="rounded-lg border border-border bg-muted/50 px-3 py-2 text-center font-semibold tracking-wider">{{ $rc }}</div>
         </x-map>
       </div>
+      <x-slot name="footer">
+        <x-button type="button" variant="outline" size="sm" :attrs='safeAttr "data-copy=\"#user-recovery-codes\""'>Copiar códigos</x-button>
+      </x-slot>
     </x-card>
   {{ end }}
 
   {{ if .enabled }}
     <x-card :title='.T "auth.2fa.active_title"' :description='.T "auth.2fa.active_desc"'>
+      <div class="mb-4">
+        <x-badge tone="success" dot>Google Authenticator activo</x-badge>
+      </div>
       <x-form action="/account/2fa/disable" native class="space-y-4">
         <x-otp-input name="code" :label='.T "auth.2fa.code"' :error='.Err "code"' required />
-        <x-button type="submit" variant="danger">{{ .T "auth.2fa.disable" }}</x-button>
+        <x-button type="submit" variant="destructive">{{ .T "auth.2fa.disable" }}</x-button>
       </x-form>
     </x-card>
   {{ else }}
     <x-card :title='.T "auth.2fa.setup_title"' :description='.T "auth.2fa.setup_desc"'>
       <div class="space-y-5">
-        <div class="flex justify-center rounded-xl bg-white p-4">
-          <img src="{{ .qr }}" alt="QR 2FA" class="h-48 w-48">
+        <div class="flex justify-center rounded-xl border border-border bg-white p-4">
+          {{ if .qrSVG }}{{ .qrSVG }}{{ else }}<img src="{{ .qr }}" alt="QR 2FA" class="h-48 w-48">{{ end }}
         </div>
-        <div class="rounded-xl border border-slate-200 bg-slate-50 p-3 text-center dark:border-slate-800 dark:bg-slate-950">
-          <p class="text-xs text-slate-500">{{ .T "auth.2fa.manual_key" }}</p>
-          <p class="mt-1 select-all font-mono text-sm font-bold tracking-wider">{{ .secret }}</p>
+        <div class="rounded-lg border border-border bg-muted/40 p-3 text-center">
+          <p class="text-xs text-muted-foreground">{{ .T "auth.2fa.manual_key" }}</p>
+          <p id="user-totp-secret" class="mt-1 select-all font-mono text-sm font-bold tracking-widest">{{ .secret }}</p>
+          <button type="button" data-copy="#user-totp-secret" class="mt-2 text-xs font-medium text-muted-foreground underline underline-offset-4 hover:text-foreground cursor-pointer">Copiar clave</button>
         </div>
         <x-form action="/account/2fa/enable" native class="space-y-4">
           <x-otp-input name="code" :label='.T "auth.2fa.code"' :error='.Err "code"' required />

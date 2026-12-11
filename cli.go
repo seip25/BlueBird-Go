@@ -1,10 +1,12 @@
 package bluebird
 
 import (
+	"compress/gzip"
 	"context"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -103,17 +105,21 @@ func (a *App) registerCommands() {
 		}
 		return a.Serve(ctx, *host+":"+*port)
 	})
-	a.Command("desktop", "Run as a desktop app (local server + browser window in app mode)", func(ctx context.Context, args []string) error {
+	a.Command("desktop", "Run as a desktop app (local server + browser window in app mode; --lan, --tray)", func(ctx context.Context, args []string) error {
 		fs := flag.NewFlagSet("desktop", flag.ContinueOnError)
 		addr := fs.String("addr", "", "listen address (e.g. 0.0.0.0:0 for LAN; default 127.0.0.1:0)")
 		noIdle := fs.Bool("no-idle-exit", false, "keep running when all windows are closed")
 		tray := fs.Bool("tray", false, "show system tray icon and keep running in background")
+		lan := fs.Bool("lan", false, "allow LAN devices via QR + 6-digit OTP")
 		if err := fs.Parse(args); err != nil {
 			return err
 		}
 		o := a.opts.desktop
 		if o.Name == "" {
 			o.Name = config.Get("APP_TITLE", config.AppName())
+		}
+		if o.Version == "" {
+			o.Version = Version
 		}
 		if *addr != "" {
 			o.ListenAddr = *addr
@@ -124,7 +130,33 @@ func (a *App) registerCommands() {
 		if *tray {
 			o.Tray = true
 		}
-		o.Register = func(p string, h http.Handler) { a.mux.Handle("GET "+p, h) }
+		if *lan || config.Bool("DESKTOP_LAN", false) {
+			o.EnableLAN = true
+			if o.LAN == nil {
+				o.LAN = desktop.NewLANBridge()
+			}
+			a.Use(o.LAN.Middleware)
+		}
+		if o.OnBackup == nil {
+			o.OnBackup = func(bctx context.Context) (string, error) {
+				d := a.DB
+				if d == nil {
+					d = db.Default()
+				}
+				dir := o.BackupDir
+				if dir == "" {
+					dir = filepath.Join(o.DataDir, "backups")
+				}
+				return desktop.BackupNow(bctx, d, dir)
+			}
+		}
+		if o.OnRestore == nil {
+			o.OnRestore = func(rctx context.Context, backupPath string) error {
+				dbFile := config.Path(config.Get("DB_FILE", "database/app.db"))
+				return desktop.RestoreBackup(rctx, backupPath, dbFile)
+			}
+		}
+		o.Register = func(p string, h http.Handler) { a.mux.Handle(p, h) }
 		o.Serve = a.ServeListener
 		return desktop.Run(ctx, o)
 	})
@@ -250,7 +282,14 @@ func (a *App) registerCommands() {
 		fmt.Println(key)
 		return nil
 	})
-	a.Command("db:backup", "Copy the SQLite database to storage/backups (VACUUM INTO)", func(ctx context.Context, args []string) error {
+	a.Command("db:backup", "Copy the SQLite database to storage/backups (--gzip, --keep N, --out file)", func(ctx context.Context, args []string) error {
+		fs := flag.NewFlagSet("db:backup", flag.ContinueOnError)
+		useGzip := fs.Bool("gzip", false, "compress backup with gzip (.db.gz)")
+		keep := fs.Int("keep", 0, "keep only the N most recent backups in storage/backups (0 = keep all)")
+		outFile := fs.String("out", "", "custom output file path")
+		if err := fs.Parse(args); err != nil {
+			return err
+		}
 		d := a.DB
 		if d == nil {
 			d = db.Default()
@@ -258,11 +297,71 @@ func (a *App) registerCommands() {
 		if d.Dialect() != db.SQLite {
 			return errors.New("db:backup supports SQLite only (use pg_dump / mysqldump)")
 		}
-		file := config.Path("storage", "backups", "backup-"+time.Now().Format("20060102-150405")+".db")
-		if err := d.BackupTo(ctx, file); err != nil {
+		backupDir := config.Path("storage", "backups")
+		baseName := "backup-" + time.Now().Format("20060102-150405") + ".db"
+		rawPath := filepath.Join(backupDir, baseName)
+		if *outFile != "" && !*useGzip {
+			rawPath = *outFile
+		} else if *outFile != "" && *useGzip {
+			rawPath = strings.TrimSuffix(*outFile, ".gz") + ".tmp.db"
+		}
+		if err := d.BackupTo(ctx, rawPath); err != nil {
 			return err
 		}
-		fmt.Println("Backup:", file)
+		finalPath := rawPath
+		if *useGzip {
+			gzPath := *outFile
+			if gzPath == "" {
+				gzPath = rawPath + ".gz"
+			}
+			if !strings.HasSuffix(gzPath, ".gz") {
+				gzPath += ".gz"
+			}
+			if err := gzipFile(rawPath, gzPath); err != nil {
+				_ = os.Remove(rawPath)
+				return err
+			}
+			_ = os.Remove(rawPath)
+			finalPath = gzPath
+		}
+		if *keep > 0 {
+			pruneBackups(backupDir, *keep)
+		}
+		fmt.Println("Backup:", finalPath)
+		return nil
+	})
+	a.Command("db:restore", "Restore a SQLite database from a .db or .db.gz backup file", func(ctx context.Context, args []string) error {
+		if len(args) == 0 {
+			return errors.New("usage: db:restore <backup-file.db|.db.gz>")
+		}
+		src := args[0]
+		if _, err := os.Stat(src); err != nil {
+			return fmt.Errorf("backup file not found: %s", src)
+		}
+		d := a.DB
+		if d == nil {
+			d = db.Default()
+		}
+		if d.Dialect() != db.SQLite {
+			return errors.New("db:restore supports SQLite only")
+		}
+		dbFile := config.Path(config.Get("DB_FILE", "database/app.db"))
+		if _, err := os.Stat(dbFile); err == nil {
+			safety := config.Path("storage", "backups", "pre-restore-"+time.Now().Format("20060102-150405")+".db")
+			if err := d.BackupTo(ctx, safety); err == nil {
+				fmt.Println("Safety backup:", safety)
+			}
+		}
+		_ = d.Close()
+		db.SetDefault(nil)
+
+		if err := restoreSQLiteFile(src, dbFile); err != nil {
+			return err
+		}
+		// Remove stale WAL/SHM sidecars after restoring main DB file.
+		_ = os.Remove(dbFile + "-wal")
+		_ = os.Remove(dbFile + "-shm")
+		fmt.Println("Restored:", dbFile, "from", src)
 		return nil
 	})
 	a.Command("version", "Show versions", func(ctx context.Context, args []string) error {
@@ -294,3 +393,95 @@ func writeEnvKey(file, key, value string) error {
 	}
 	return os.WriteFile(file, []byte(s), 0o600)
 }
+
+func gzipFile(src, dst string) error {
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	gw := gzip.NewWriter(out)
+	if _, err := io.Copy(gw, in); err != nil {
+		_ = gw.Close()
+		_ = out.Close()
+		return err
+	}
+	if err := gw.Close(); err != nil {
+		_ = out.Close()
+		return err
+	}
+	return out.Close()
+}
+
+func restoreSQLiteFile(src, dst string) error {
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+
+	var reader io.Reader = in
+	if strings.HasSuffix(strings.ToLower(src), ".gz") {
+		gr, err := gzip.NewReader(in)
+		if err != nil {
+			return fmt.Errorf("db:restore gunzip: %w", err)
+		}
+		defer gr.Close()
+		reader = gr
+	}
+
+	tmp, err := os.CreateTemp(filepath.Dir(dst), ".bb-restore-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	defer os.Remove(tmpName)
+
+	if _, err := io.Copy(tmp, reader); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpName, dst)
+}
+
+func pruneBackups(dir string, keep int) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	type item struct {
+		path string
+		mod  time.Time
+	}
+	var list []item
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		n := e.Name()
+		if !strings.HasSuffix(n, ".db") && !strings.HasSuffix(n, ".db.gz") {
+			continue
+		}
+		if info, err := e.Info(); err == nil {
+			list = append(list, item{path: filepath.Join(dir, n), mod: info.ModTime()})
+		}
+	}
+	sort.Slice(list, func(i, j int) bool { return list[i].mod.After(list[j].mod) })
+	for i := keep; i < len(list); i++ {
+		_ = os.Remove(list[i].path)
+	}
+}
+

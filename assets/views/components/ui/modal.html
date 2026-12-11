@@ -1,16 +1,18 @@
 {{/*
-  Modal con <dialog> nativo (foco atrapado, Esc cierra).
+  Modal con <dialog> nativo estilo shadcn/ui (foco atrapado, Esc cierra).
   <button data-modal-target="#edit-user">Editar</button>
-  <x-modal id="edit-user" title="Editar usuario"><p>…</p></x-modal>
-  Cerrar: cualquier elemento con data-close-modal.
+  <x-modal id="edit-user" title="Editar usuario" description="Modificá los datos del perfil."><p>…</p></x-modal>
 */}}
 {{ define "ui/modal" }}
-<dialog id="{{ .id }}" class="m-auto w-[min(92vw,{{ or .width "32rem" }})] rounded-2xl border border-slate-200 bg-white p-0 text-slate-900 shadow-2xl backdrop:bg-slate-950/50 backdrop:backdrop-blur-sm dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100" data-bb-modal>
-  <div class="flex items-center justify-between border-b border-slate-100 px-5 py-4 dark:border-slate-800">
-    <h2 class="text-lg font-semibold">{{ .title }}</h2>
-    <button type="button" data-close-modal class="rounded-lg p-1 text-xl leading-none text-slate-400 hover:text-slate-700 dark:hover:text-slate-200" aria-label="Cerrar">&times;</button>
+<dialog id="{{ .id }}" class="m-auto w-[min(92vw,{{ or .width "32rem" }})] rounded-xl border border-border bg-card p-0 text-card-foreground shadow-xl backdrop:bg-black/60 backdrop:backdrop-blur-xs" data-bb-modal>
+  <div class="flex items-start justify-between gap-4 border-b border-border px-6 py-4">
+    <div class="space-y-1">
+      <h2 class="text-base font-semibold leading-none tracking-tight">{{ .title }}</h2>
+      {{ with .description }}<p class="text-xs text-muted-foreground">{{ . }}</p>{{ end }}
+    </div>
+    <button type="button" data-close-modal class="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition hover:bg-accent hover:text-accent-foreground" aria-label="Cerrar">&times;</button>
   </div>
-  <div class="px-5 py-4">{{ or .slot .body }}</div>
-  {{ with .footer }}<div class="flex justify-end gap-2 border-t border-slate-100 px-5 py-3 dark:border-slate-800">{{ . }}</div>{{ end }}
+  <div class="px-6 py-5">{{ or .slot .body }}</div>
+  {{ with .footer }}<div class="flex justify-end gap-2 border-t border-border bg-muted/30 px-6 py-3.5">{{ . }}</div>{{ end }}
 </dialog>
 {{ end }}

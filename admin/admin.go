@@ -30,11 +30,12 @@ var embeddedViews embed.FS
 
 // Options configure Mount.
 type Options struct {
-	Prefix   string              // URL prefix (default "/admin")
-	Title    string              // Panel title (default "Admin")
-	Models   []any               // Models to expose (default model.Registered())
-	Guard    bluebird.Middleware // Route guard (default auth.Role("admin"))
-	ReadOnly bool                // When true, disables create/edit/delete routes
+	Prefix     string              // URL prefix (default "/admin")
+	Title      string              // Panel title (default "Admin")
+	Models     []any               // Models to expose (default model.Registered())
+	Guard      bluebird.Middleware // Route guard (default auth.Role("admin"))
+	ReadOnly   bool                // When true, disables create/edit/delete routes
+	Require2FA bool                // Enforce Google Authenticator 2FA for all /admin access (also ADMIN_REQUIRE_2FA=true)
 }
 
 // FieldSpec describes an editable field in the admin form.
@@ -63,13 +64,14 @@ type Resource struct {
 
 // Panel holds the mounted admin configuration and resources.
 type Panel struct {
-	Prefix    string
-	Title     string
-	ReadOnly  bool
-	Resources []*Resource
-	bySlug    map[string]*Resource
-	app       *bluebird.App
-	views     *render.Engine
+	Prefix     string
+	Title      string
+	ReadOnly   bool
+	Require2FA bool
+	Resources  []*Resource
+	bySlug     map[string]*Resource
+	app        *bluebird.App
+	views      *render.Engine
 }
 
 // Mount registers the admin panel routes on a and returns the configured Panel.
@@ -121,12 +123,13 @@ func Mount(a *bluebird.App, opts ...Options) *Panel {
 	})
 
 	p := &Panel{
-		Prefix:   o.Prefix,
-		Title:    o.Title,
-		ReadOnly: o.ReadOnly,
-		bySlug:   map[string]*Resource{},
-		app:      a,
-		views:    views,
+		Prefix:     o.Prefix,
+		Title:      o.Title,
+		ReadOnly:   o.ReadOnly,
+		Require2FA: o.Require2FA || config.Bool("ADMIN_REQUIRE_2FA", false),
+		bySlug:     map[string]*Resource{},
+		app:        a,
+		views:      views,
 	}
 
 	for _, meta := range metas {
@@ -135,8 +138,13 @@ func Mount(a *bluebird.App, opts ...Options) *Panel {
 		p.bySlug[res.Slug] = res
 	}
 
-	g := a.Group(p.Prefix, o.Guard)
+	g := a.Group(p.Prefix, o.Guard, p.twoFactorMiddleware)
 	g.Get("", p.indexHandler).NoIndex()
+	g.Get("/2fa", p.twoFactorPageHandler).NoIndex()
+	g.Post("/2fa/enable", p.enableTwoFactorHandler).NoIndex()
+	g.Post("/2fa/disable", p.disableTwoFactorHandler).NoIndex()
+	g.Get("/2fa/verify", p.verifyTwoFactorPageHandler).NoIndex()
+	g.Post("/2fa/verify", p.verifyTwoFactorHandler).NoIndex()
 	g.Get("/{resource}", p.listPageHandler).NoIndex()
 	g.Get("/{resource}/rows", p.apiListHandler).NoIndex()
 	if !p.ReadOnly {
@@ -158,11 +166,19 @@ func (p *Panel) conn() *db.DB {
 }
 
 func (p *Panel) render(c *bluebird.Ctx, page string, data bluebird.M, title string) error {
+	twoFAEnabled := false
+	if id := c.User(); id != nil {
+		if rec, err := p.loadAdmin2FA(c, id.ID); err == nil {
+			twoFAEnabled = rec.Enabled
+		}
+	}
 	view := bluebird.M{
-		"Prefix":    p.Prefix,
-		"AdminName": p.Title,
-		"ReadOnly":  p.ReadOnly,
-		"Resources": p.Resources,
+		"Prefix":          p.Prefix,
+		"AdminName":       p.Title,
+		"ReadOnly":        p.ReadOnly,
+		"Require2FA":      p.Require2FA,
+		"Admin2FAEnabled": twoFAEnabled,
+		"Resources":       p.Resources,
 	}
 	for k, v := range data {
 		view[k] = v

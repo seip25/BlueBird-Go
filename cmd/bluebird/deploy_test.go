@@ -121,4 +121,59 @@ func TestDeployWizardAndConfigRoundtrip(t *testing.T) {
 	if strings.Contains(script, "\r\n") {
 		t.Fatal("rendered remote script must use LF, not CRLF")
 	}
+	if !strings.Contains(script, "Auto-rollback") {
+		t.Fatal("expected auto-rollback logic in remoteDeployTpl")
+	}
 }
+
+func TestVersionedReleasePackagingAndRollback(t *testing.T) {
+	tmp := t.TempDir()
+	deployDir := filepath.Join(tmp, "deploy")
+	_ = os.MkdirAll(deployDir, 0o755)
+	_ = os.WriteFile(filepath.Join(deployDir, ".env.production"), []byte("APP_ENV=production\n"), 0o600)
+
+	bin := filepath.Join(tmp, "demo-linux-amd64")
+	_ = os.WriteFile(bin, []byte("fake-elf-binary"), 0o755)
+
+	d := deployConfig{Name: "demo", Arch: "amd64", Path: "/var/www/demo", User: "demo", Systemd: true}
+
+	v1, err := nextLocalVersion(deployDir, "")
+	if err != nil || v1 != "v1" {
+		t.Fatalf("expected v1, got %q err=%v", v1, err)
+	}
+	_, meta1, err := packageLocalRelease(deployDir, d, v1, bin, deployOptions{})
+	if err != nil {
+		t.Fatalf("package v1: %v", err)
+	}
+	if meta1.Version != "v1" || len(meta1.SHA256) != 64 || !meta1.HasEnv || meta1.HasDB {
+		t.Fatalf("unexpected meta1: %+v", meta1)
+	}
+
+	v2, err := nextLocalVersion(deployDir, "")
+	if err != nil || v2 != "v2" {
+		t.Fatalf("expected v2, got %q err=%v", v2, err)
+	}
+	_, _, err = packageLocalRelease(deployDir, d, v2, bin, deployOptions{})
+	if err != nil {
+		t.Fatalf("package v2: %v", err)
+	}
+
+	custom, err := nextLocalVersion(deployDir, "v2.1.0")
+	if err != nil || custom != "v2.1.0" {
+		t.Fatalf("expected v2.1.0, got %q", custom)
+	}
+
+	list := listLocalReleases(deployDir)
+	if len(list) != 2 {
+		t.Fatalf("expected 2 local releases, got %d", len(list))
+	}
+
+	rbScript, err := renderDeployTpl("rb", remoteRollbackTpl, struct {
+		deployConfig
+		TargetVersion string
+	}{d, "v1"})
+	if err != nil || !strings.Contains(rbScript, `TARGET="v1"`) {
+		t.Fatalf("expected targeted v1 rollback script, got: %s (err=%v)", rbScript, err)
+	}
+}
+

@@ -1,12 +1,11 @@
 {{/*
   <x-dropdown id="user-menu" label="Cuenta" :items='list (dict "label" "Perfil" "href" "/profile") (dict "label" "Salir" "href" "/logout" "danger" true)' />
-  También acepta contenido en el slot: <x-dropdown id="acc" label="Cuenta"><a href="/me">Perfil</a></x-dropdown>
 */}}
 {{ define "ui/dropdown" }}
 <div class="relative inline-block text-left {{ .class }}">
-  <button type="button" data-dropdown="#{{ .id }}" aria-expanded="false" class="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:hover:bg-slate-800">{{ .label }} <span aria-hidden="true">▾</span></button>
-  <div id="{{ .id }}" data-dropdown-menu hidden class="hidden absolute {{ if eq (print .align) "left" }}left-0{{ else }}right-0{{ end }} z-50 mt-2 min-w-48 rounded-xl border border-slate-200 bg-white p-1 shadow-xl dark:border-slate-800 dark:bg-slate-900">
-    {{ if .slot }}{{ .slot }}{{ else }}{{ range .items }}{{ if .separator }}<div class="my-1 h-px bg-slate-100 dark:bg-slate-800"></div>{{ else }}<a href="{{ .href }}" class="block rounded-lg px-3 py-2 text-sm {{ if .danger }}text-red-600 hover:bg-red-50 dark:hover:bg-red-950/40{{ else }}hover:bg-slate-100 dark:hover:bg-slate-800{{ end }}">{{ .label }}</a>{{ end }}{{ end }}{{ end }}
+  <button type="button" data-dropdown="#{{ .id }}" aria-expanded="false" class="inline-flex h-9 items-center gap-1.5 rounded-lg border border-input bg-background px-3.5 text-sm font-medium text-foreground shadow-xs transition hover:bg-accent hover:text-accent-foreground">{{ .label }} <span aria-hidden="true" class="text-xs text-muted-foreground">▾</span></button>
+  <div id="{{ .id }}" data-dropdown-menu hidden class="hidden absolute {{ if eq (print .align) "left" }}left-0{{ else }}right-0{{ end }} z-50 mt-2 min-w-48 rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-lg">
+    {{ if .slot }}{{ .slot }}{{ else }}{{ range .items }}{{ if .separator }}<div class="my-1 h-px bg-border"></div>{{ else }}<a href="{{ .href }}" class="block rounded-md px-2.5 py-1.5 text-sm transition {{ if .danger }}text-destructive hover:bg-destructive/10{{ else }}hover:bg-accent hover:text-accent-foreground{{ end }}">{{ .label }}</a>{{ end }}{{ end }}{{ end }}
   </div>
 </div>
 {{ end }}

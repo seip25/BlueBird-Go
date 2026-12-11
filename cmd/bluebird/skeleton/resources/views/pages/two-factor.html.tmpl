@@ -1,11 +1,13 @@
 <section class="mx-auto flex max-w-md flex-col px-4 py-16">
-  <h1 class="text-3xl font-black tracking-tight">{{ .T "auth.2fa.title" }}</h1>
-  <p class="mt-2 text-sm text-slate-500">{{ .T "auth.2fa.prompt" }}</p>
+  <div class="space-y-1.5 text-center">
+    <h1 class="text-2xl font-bold tracking-tight">{{ .T "auth.2fa.title" }}</h1>
+    <p class="text-sm text-muted-foreground">{{ .T "auth.2fa.prompt" }}</p>
+  </div>
 
-  <x-form action="/login/2fa" class="mt-8 space-y-5 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+  <x-form action="/login/2fa" class="mt-8 space-y-5 rounded-xl border border-border bg-card p-6 text-card-foreground shadow-xs">
     <x-otp-input name="code" :length="10" :label='.T "auth.2fa.code_or_recovery"' :hint='.T "auth.2fa.hint"' :error='.Err "code"' placeholder="000000" required autofocus />
     <x-button type="submit" block>{{ .T "auth.2fa.verify" }}</x-button>
   </x-form>
 
-  <p class="mt-6 text-center text-sm text-slate-500"><a href="/login" class="font-semibold text-blue-600 hover:underline">{{ .T "auth.2fa.back_login" }}</a></p>
+  <p class="mt-6 text-center text-sm text-muted-foreground"><a href="/login" class="font-semibold text-foreground underline underline-offset-4">{{ .T "auth.2fa.back_login" }}</a></p>
 </section>

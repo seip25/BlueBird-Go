@@ -3,13 +3,14 @@
   options: lista de strings o de dict "value" "label"
 */}}
 {{ define "ui/select" }}{{ $id := or .id (print "f-" .name) }}{{ $val := .value }}
-<div class="space-y-1.5 {{ .class }}">
-  {{ with .label }}<label for="{{ $id }}" class="block text-sm font-medium text-slate-700 dark:text-slate-200">{{ . }}</label>{{ end }}
-  <select id="{{ $id }}" name="{{ .name }}" {{ if .required }}required{{ end }} {{ .attrs }}
-    class="block w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm shadow-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20 dark:border-slate-700 dark:bg-slate-900">
+<div class="space-y-2 {{ .class }}">
+  {{ with .label }}<label for="{{ $id }}" class="block text-sm font-medium leading-none text-foreground">{{ . }}{{ if $.required }} <span class="text-destructive">*</span>{{ end }}</label>{{ end }}
+  <select id="{{ $id }}" name="{{ .name }}" {{ if .required }}required{{ end }} {{ if .disabled }}disabled{{ end }} {{ if .error }}aria-invalid="true" aria-describedby="{{ $id }}-error"{{ end }} {{ .attrs }}
+    class="flex h-10 w-full rounded-lg border bg-background px-3 py-2 text-sm text-foreground shadow-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-1 focus-visible:ring-offset-background disabled:cursor-not-allowed disabled:opacity-50 {{ if .error }}border-destructive focus-visible:ring-destructive/30{{ else }}border-input focus-visible:border-ring focus-visible:ring-ring/20{{ end }}">
     {{ with .placeholder }}<option value="">{{ . }}</option>{{ end }}
     {{ range .options }}{{ if eq (printf "%T" .) "string" }}<option value="{{ . }}"{{ if eq (print .) (print $val) }} selected{{ end }}>{{ . }}</option>{{ else }}<option value="{{ .value }}"{{ if eq (print .value) (print $val) }} selected{{ end }}>{{ .label }}</option>{{ end }}{{ end }}
   </select>
-  {{ with .error }}<p class="text-xs font-medium text-red-600">{{ . }}</p>{{ else }}<p data-error-for="{{ .name }}" hidden class="text-xs font-medium text-red-600"></p>{{ end }}
+  {{ with .hint }}<p class="text-xs text-muted-foreground">{{ . }}</p>{{ end }}
+  {{ with .error }}<p id="{{ $id }}-error" class="text-xs font-medium text-destructive">{{ . }}</p>{{ else }}<p data-error-for="{{ .name }}" hidden class="text-xs font-medium text-destructive"></p>{{ end }}
 </div>
 {{ end }}

@@ -1,0 +1,12 @@
+<section class="mx-auto max-w-md space-y-6 py-10">
+  <div class="text-center">
+    <h1 class="text-2xl font-bold tracking-tight">Verificación 2FA requerida</h1>
+    <p class="mt-1 text-sm text-muted-foreground">Ingresá el código de 6 dígitos de Google Authenticator o un código de recuperación.</p>
+  </div>
+
+  <x-form :action='print .Prefix "/2fa/verify"' native class="space-y-5 rounded-xl border border-border bg-card p-6 text-card-foreground shadow-xs">
+    <input type="hidden" name="from" value="{{ .From }}">
+    <x-otp-input name="code" :length="10" label="Código 2FA o recuperación" placeholder="000000" :error='.Err "code"' required autofocus />
+    <x-button type="submit" block>Verificar acceso</x-button>
+  </x-form>
+</section>

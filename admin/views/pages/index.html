@@ -1,12 +1,23 @@
 <section class="mx-auto max-w-6xl space-y-6">
-  <div>
-    <h1 class="text-3xl font-black tracking-tight">{{ .AdminName }}</h1>
-    <p class="mt-1 text-sm text-slate-500">Modelos registrados en el panel.</p>
+  <div class="flex flex-wrap items-center justify-between gap-4">
+    <div>
+      <h1 class="text-2xl font-bold tracking-tight">{{ .AdminName }}</h1>
+      <p class="mt-1 text-sm text-muted-foreground">Modelos registrados y seguridad del panel.</p>
+    </div>
+    <x-button href="{{ .Prefix }}/2fa" variant="outline" size="sm">
+      {{ if .Admin2FAEnabled }}2FA Activo (Google Authenticator){{ else }}Configurar 2FA{{ end }}
+    </x-button>
   </div>
+
+  {{ if not .Admin2FAEnabled }}
+    <x-alert tone="warning" title="Protegé tu panel con autenticación en dos pasos (2FA)">
+      Activá Google Authenticator desde <a href="{{ .Prefix }}/2fa" class="font-semibold underline underline-offset-4">Seguridad 2FA</a> para proteger el acceso administrativo con códigos TOTP y 8 códigos de recuperación.
+    </x-alert>
+  {{ end }}
 
   <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
     <x-map :items=".Cards" as="card">
-      <a href="{{ $.Prefix }}/{{ $card.Slug }}" class="block transition hover:-translate-y-0.5">
+      <a href="{{ $.Prefix }}/{{ $card.Slug }}" class="block transition-transform hover:-translate-y-0.5">
         <x-stat :label="$card.Title" :value="$card.Count" />
       </a>
     <x-empty>

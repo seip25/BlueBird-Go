@@ -85,6 +85,11 @@ func cmdNew(args []string) error {
 	noInstall := fset.Bool("no-install", false, "do not download dependencies nor create the database")
 	title := fset.String("title", "", "human name of the app")
 	tmpl := fset.String("template", "web", "project template: web | minimal | api")
+	dbType := fset.String("db", "sqlite", "database engine: sqlite | postgres | mysql")
+	lang := fset.String("lang", "es", "default language: es | en")
+	withReact := fset.Bool("react", false, "also scaffold React + Vite + TypeScript hybrid mode")
+	yes := fset.Bool("yes", false, "skip interactive prompts")
+	fset.BoolVar(yes, "y", false, "skip interactive prompts")
 	// Allow flags after the name.
 	var name string
 	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
@@ -96,8 +101,18 @@ func cmdNew(args []string) error {
 	if name == "" && fset.NArg() > 0 {
 		name = fset.Arg(0)
 	}
+	if name == "" && !*yes && isInteractiveTerminal() {
+		fmt.Println("BlueBird — asistente de nuevo proyecto")
+		name = defaultPrompter.ask("Nombre del proyecto", "miapp")
+		*tmpl = defaultPrompter.ask("Plantilla (web | minimal | api)", *tmpl)
+		*dbType = defaultPrompter.ask("Base de datos (sqlite | postgres | mysql)", *dbType)
+		*lang = defaultPrompter.ask("Idioma por defecto (es | en)", *lang)
+		if *tmpl != "api" {
+			*withReact = defaultPrompter.askBool("¿Incluir React + Vite + TypeScript (modo híbrido)?", false)
+		}
+	}
 	if name == "" {
-		return errors.New("usage: bluebird new <name> [--template web|minimal|api]")
+		return errors.New("usage: bluebird new <name> [--template web|minimal|api] [--db sqlite|postgres|mysql] [--react] [--yes]")
 	}
 	preset := strings.ToLower(strings.TrimSpace(*tmpl))
 	if preset != "web" && preset != "minimal" && preset != "api" {
@@ -150,6 +165,24 @@ func cmdNew(args []string) error {
 	if preset != "web" {
 		if err := writePresetOverrides(dir, preset, d); err != nil {
 			return err
+		}
+	}
+	// Apply chosen DB_TYPE and LANG_DEFAULT into .env if non-default.
+	if envBytes, err := os.ReadFile(filepath.Join(dir, ".env")); err == nil {
+		envStr := string(envBytes)
+		if dbNorm := strings.ToLower(strings.TrimSpace(*dbType)); dbNorm != "" && dbNorm != "sqlite" {
+			envStr = strings.Replace(envStr, "DB_TYPE=sqlite", "DB_TYPE="+dbNorm, 1)
+		}
+		if langNorm := strings.ToLower(strings.TrimSpace(*lang)); langNorm != "" && langNorm != "es" {
+			envStr = strings.Replace(envStr, "LANG_DEFAULT=es", "LANG_DEFAULT="+langNorm, 1)
+		}
+		_ = os.WriteFile(filepath.Join(dir, ".env"), []byte(envStr), 0o600)
+	}
+	if *withReact && preset != "api" {
+		origWD, _ := os.Getwd()
+		if chErr := os.Chdir(dir); chErr == nil {
+			_ = cmdReactInit(nil)
+			_ = os.Chdir(origWD)
 		}
 	}
 	if *noInstall {
@@ -299,13 +332,139 @@ func parseGen(name string, args []string) (tplData, *flag.FlagSet, bool, error) 
 
 // ─── make:* ──────────────────────────────────────────────────────────────────
 
+type modelFieldSpec struct {
+	Name     string
+	GoType   string
+	JSONName string
+	Nullable bool
+	Unique   bool
+}
+
+func parseFieldSpecs(raw string) []modelFieldSpec {
+	var out []modelFieldSpec
+	for _, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		name, typ, _ := strings.Cut(part, ":")
+		name = strings.TrimSpace(name)
+		typ = strings.TrimSpace(typ)
+		if name == "" {
+			continue
+		}
+		if typ == "" {
+			typ = "string"
+		}
+		nullable := strings.Contains(typ, "?")
+		unique := strings.Contains(typ, "!")
+		typ = strings.TrimRight(typ, "?!")
+		goType := "string"
+		switch strings.ToLower(typ) {
+		case "int", "integer", "int64":
+			goType = "int64"
+		case "float", "float64", "decimal", "number":
+			goType = "float64"
+		case "bool", "boolean":
+			goType = "bool"
+		case "time", "datetime", "date":
+			goType = "time.Time"
+		default:
+			goType = "string"
+		}
+		if nullable {
+			goType = "*" + goType
+		}
+		pascal := model.Pascal(name)
+		out = append(out, modelFieldSpec{
+			Name:     pascal,
+			GoType:   goType,
+			JSONName: validate.Snake(pascal),
+			Nullable: nullable,
+			Unique:   unique,
+		})
+	}
+	return out
+}
+
+func renderCustomModel(d tplData, fields []modelFieldSpec) []byte {
+	needsTime := false
+	for _, f := range fields {
+		if strings.Contains(f.GoType, "time.Time") {
+			needsTime = true
+		}
+	}
+	var b strings.Builder
+	b.WriteString("package models\n\nimport (\n")
+	if needsTime {
+		b.WriteString("\t\"time\"\n\n")
+	}
+	b.WriteString("\t\"github.com/seip25/bluebird-go/model\"\n)\n\n")
+	fmt.Fprintf(&b, "type %s struct {\n", d.Type)
+	if d.UUID {
+		b.WriteString("\tmodel.UUIDModel\n")
+	} else {
+		b.WriteString("\tmodel.Model\n")
+	}
+	if d.Soft {
+		b.WriteString("\tmodel.SoftDeletes\n")
+	}
+	for _, f := range fields {
+		var dbTags []string
+		if f.Unique {
+			dbTags = append(dbTags, "unique")
+		}
+		tag := fmt.Sprintf(`json:%q`, f.JSONName)
+		if len(dbTags) > 0 {
+			tag += fmt.Sprintf(` db:%q`, strings.Join(dbTags, ","))
+		}
+		fmt.Fprintf(&b, "\t%s %s `%s`\n", f.Name, f.GoType, tag)
+	}
+	b.WriteString("}\n\n")
+	fmt.Fprintf(&b, "func init() { model.Register(&%s{}) }\n", d.Type)
+	return []byte(b.String())
+}
+
 func cmdMakeModel(args []string) error {
-	d, _, force, err := parseGen("make:model", args)
+	fset := flag.NewFlagSet("make:model", flag.ContinueOnError)
+	force := fset.Bool("force", false, "overwrite existing files")
+	soft := fset.Bool("soft", false, "add SoftDeletes (deleted_at)")
+	uuid := fset.Bool("uuid", false, "UUID primary key")
+	fieldsRaw := fset.String("fields", "", "comma-separated fields: Name:string,Price:float,SKU:string!,Note:string?")
+	yes := fset.Bool("yes", false, "skip interactive prompts")
+	fset.BoolVar(yes, "y", false, "skip interactive prompts")
+
+	var raw string
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		raw, args = args[0], args[1:]
+	}
+	if err := fset.Parse(args); err != nil {
+		return err
+	}
+	if raw == "" {
+		raw = fset.Arg(0)
+	}
+	if raw == "" && !*yes && isInteractiveTerminal() {
+		raw = defaultPrompter.ask("Nombre del modelo (ej. Product)", "")
+		*soft = defaultPrompter.askBool("¿Incluir SoftDeletes (deleted_at)?", *soft)
+		*uuid = defaultPrompter.askBool("¿Usar UUID como clave primaria?", *uuid)
+		*fieldsRaw = defaultPrompter.ask("Columnas (ej. Name:string,Price:float,SKU:string!,Note:string?)", *fieldsRaw)
+	}
+	d, err := names(raw)
 	if err != nil {
 		return err
 	}
-	if err := generate(d, force, map[string]string{"model.go.tmpl": filepath.Join("app", "models", d.Snake+".go")}); err != nil {
-		return err
+	d.Soft, d.UUID = *soft, *uuid
+
+	target := filepath.Join("app", "models", d.Snake+".go")
+	if fields := parseFieldSpecs(*fieldsRaw); len(fields) > 0 {
+		if err := writeFile(target, renderCustomModel(d, fields), *force); err != nil {
+			return err
+		}
+	} else {
+		if err := generate(d, *force, map[string]string{"model.go.tmpl": target}); err != nil {
+			return err
+		}
 	}
 	fmt.Println("\nNext: edit the fields and run `bluebird make:migration` + `bluebird migrate`.")
 	return nil
@@ -354,18 +513,53 @@ func cmdMakePage(args []string) error {
 const routesMarker = "// bluebird:routes"
 
 func cmdMakeCrud(args []string) error {
-	d, _, force, err := parseGen("make:crud", args)
+	fset := flag.NewFlagSet("make:crud", flag.ContinueOnError)
+	force := fset.Bool("force", false, "overwrite existing files")
+	soft := fset.Bool("soft", false, "add SoftDeletes (deleted_at)")
+	uuid := fset.Bool("uuid", false, "UUID primary key")
+	useReact := fset.Bool("react", false, "generate React (.tsx) pages and c.React() handlers")
+	yes := fset.Bool("yes", false, "skip interactive prompts")
+	fset.BoolVar(yes, "y", false, "skip interactive prompts")
+
+	var raw string
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		raw, args = args[0], args[1:]
+	}
+	if err := fset.Parse(args); err != nil {
+		return err
+	}
+	if raw == "" {
+		raw = fset.Arg(0)
+	}
+	if raw == "" && !*yes && isInteractiveTerminal() {
+		raw = defaultPrompter.ask("Nombre del modelo para el CRUD (ej. Product)", "")
+		*useReact = defaultPrompter.askBool("¿Generar vistas en React (--react)?", hasReactProject())
+	}
+	d, err := names(raw)
 	if err != nil {
 		return err
 	}
-	err = generate(d, force, map[string]string{
-		"model.go.tmpl":        filepath.Join("app", "models", d.Snake+".go"),
-		"crud_handler.go.tmpl": filepath.Join("app", "handlers", d.Table+".go"),
-		"crud_index.html.tmpl": filepath.Join("resources", "views", "pages", d.Table, "index.html"),
-		"crud_form.html.tmpl":  filepath.Join("resources", "views", "pages", d.Table, "form.html"),
-	})
-	if err != nil {
-		return err
+	d.Soft, d.UUID = *soft, *uuid
+
+	if *useReact {
+		if err := generate(d, *force, map[string]string{
+			"model.go.tmpl": filepath.Join("app", "models", d.Snake+".go"),
+		}); err != nil {
+			return err
+		}
+		if err := generateReactCrud(d, *force); err != nil {
+			return err
+		}
+	} else {
+		err = generate(d, *force, map[string]string{
+			"model.go.tmpl":        filepath.Join("app", "models", d.Snake+".go"),
+			"crud_handler.go.tmpl": filepath.Join("app", "handlers", d.Table+".go"),
+			"crud_index.html.tmpl": filepath.Join("resources", "views", "pages", d.Table, "index.html"),
+			"crud_form.html.tmpl":  filepath.Join("resources", "views", "pages", d.Table, "form.html"),
+		})
+		if err != nil {
+			return err
+		}
 	}
 	routes, err := stub("crud_routes.tmpl", d)
 	if err != nil {
@@ -481,8 +675,14 @@ func cmdMakeLayout(args []string) error {
 func cmdMakeAuth(args []string) error {
 	fset := flag.NewFlagSet("make:auth", flag.ContinueOnError)
 	force := fset.Bool("force", false, "overwrite existing auth files")
+	useReact := fset.Bool("react", false, "also generate React auth + 2FA pages in resources/react/pages/Auth/")
+	yes := fset.Bool("yes", false, "skip interactive prompts")
+	fset.BoolVar(yes, "y", false, "skip interactive prompts")
 	if err := fset.Parse(args); err != nil {
 		return err
+	}
+	if !*yes && !*useReact && hasReactProject() && isInteractiveTerminal() {
+		*useReact = defaultPrompter.askBool("¿Generar páginas de autenticación y 2FA en React?", true)
 	}
 	mod, err := projectModule()
 	if err != nil {
@@ -512,6 +712,11 @@ func cmdMakeAuth(args []string) error {
 			return err
 		}
 		if err := writeFile(target, out, *force); err != nil {
+			return err
+		}
+	}
+	if *useReact {
+		if err := generateReactAuthPages(*force); err != nil {
 			return err
 		}
 	}
@@ -562,14 +767,40 @@ func cmdMakeAuth(args []string) error {
 }
 
 func cmdMakeAdmin(args []string) error {
+	fset := flag.NewFlagSet("make:admin", flag.ContinueOnError)
+	force := fset.Bool("force", false, "overwrite existing files")
+	useReact := fset.Bool("react", false, "also generate React admin dashboard page")
+	no2FA := fset.Bool("no-2fa", false, "disable mandatory Google Authenticator 2FA on /admin")
+	yes := fset.Bool("yes", false, "skip interactive prompts")
+	fset.BoolVar(yes, "y", false, "skip interactive prompts")
+	if err := fset.Parse(args); err != nil {
+		return err
+	}
 	if _, err := projectModule(); err != nil {
 		return err
+	}
+	require2FA := !*no2FA
+	if !*yes && isInteractiveTerminal() {
+		require2FA = defaultPrompter.askBool("¿Activar 2FA con Google Authenticator por defecto en /admin?", true)
+		if !*useReact && hasReactProject() {
+			*useReact = defaultPrompter.askBool("¿Generar página React del dashboard /admin?", true)
+		}
+	}
+	if *useReact {
+		if err := generateReactAdminPage(*force); err != nil {
+			return err
+		}
+	}
+
+	optsCode := "admin.Options{Require2FA: true}"
+	if !require2FA {
+		optsCode = "admin.Options{}"
 	}
 	routesPath := filepath.Join("app", "routes.go")
 	src, err := os.ReadFile(routesPath)
 	if err == nil && bytes.Contains(src, []byte(routesMarker)) && !bytes.Contains(src, []byte("admin.Mount")) {
 		src = ensureGoImports(src, `"`+frameworkModule+`/admin"`)
-		snippet := []byte("\tadmin.Mount(a, admin.Options{})\n")
+		snippet := []byte("\tadmin.Mount(a, " + optsCode + ")\n")
 		src = bytes.Replace(src, []byte("\t"+routesMarker), append(snippet, []byte("\t"+routesMarker)...), 1)
 		if formatted, err := format.Source(src); err == nil {
 			src = formatted
@@ -581,13 +812,13 @@ func cmdMakeAdmin(args []string) error {
 	} else {
 		fmt.Println("\nAdd this to app/routes.go:")
 		fmt.Println(`  import "github.com/seip25/bluebird-go/admin"`)
-		fmt.Println(`  admin.Mount(a, admin.Options{})`)
+		fmt.Printf("  admin.Mount(a, %s)\n", optsCode)
 	}
 	tidy := exec.Command("go", "mod", "tidy")
 	if err := tidy.Run(); err != nil {
 		fmt.Println("! run `go mod tidy` if admin package is not yet in go.sum")
 	}
-	fmt.Println("\nAdmin panel ready at: http://localhost:8000/admin (requires role=admin)")
+	fmt.Println("\nAdmin panel ready at: http://localhost:8000/admin (requires role=admin, 2FA enabled by default)")
 	return nil
 }
 

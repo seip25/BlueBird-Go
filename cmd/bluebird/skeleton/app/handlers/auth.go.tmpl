@@ -204,10 +204,12 @@ func TwoFactorSettings(c *bluebird.Ctx) error {
 	if err != nil {
 		return err
 	}
+	qrSVG, _ := buildSetupQRSVG(user.Email, secret)
 	return c.Render("account-2fa", bluebird.M{
 		"enabled": false,
 		"secret":  secret,
 		"qr":      template.URL(qrURI),
+		"qrSVG":   template.HTML(qrSVG),
 	}, render.Title("auth.2fa.settings"), render.NoIndex())
 }
 
@@ -228,19 +230,23 @@ func EnableTwoFactor(c *bluebird.Ctx) error {
 	in, err := bluebird.Bind[twoFactorInput](c)
 	if err != nil {
 		qrURI, _ := buildSetupQR(user.Email, secret)
+		qrSVG, _ := buildSetupQRSVG(user.Email, secret)
 		return c.FormError("account-2fa", err, bluebird.M{
 			"enabled": false,
 			"secret":  secret,
 			"qr":      template.URL(qrURI),
+			"qrSVG":   template.HTML(qrSVG),
 		}, render.Title("auth.2fa.settings"))
 	}
 	step, valid := otp.Verify(secret, in.Code, time.Now(), 0)
 	if !valid {
 		qrURI, _ := buildSetupQR(user.Email, secret)
+		qrSVG, _ := buildSetupQRSVG(user.Email, secret)
 		return c.FormError("account-2fa", validate.New("code", c.T("auth.2fa.invalid")), bluebird.M{
 			"enabled": false,
 			"secret":  secret,
 			"qr":      template.URL(qrURI),
+			"qrSVG":   template.HTML(qrSVG),
 		}, render.Title("auth.2fa.settings"))
 	}
 	sealed, err := otp.SealSecret(secret)
@@ -472,6 +478,11 @@ func getOrCreateSetupSecret(c *bluebird.Ctx, uid int64) (string, error) {
 func buildSetupQR(email, secret string) (string, error) {
 	issuer := config.Get("APP_TITLE", config.AppName())
 	return otp.QRDataURI(otp.URI(issuer, email, secret))
+}
+
+func buildSetupQRSVG(email, secret string) (string, error) {
+	issuer := config.Get("APP_TITLE", config.AppName())
+	return otp.QRSVG(otp.URI(issuer, email, secret))
 }
 
 func clearCookie(c *bluebird.Ctx, name string) {

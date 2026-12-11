@@ -8,7 +8,69 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 )
+
+// QueryEvent describes an executed SQL statement for debugging and tracing.
+type QueryEvent struct {
+	Query    string        `json:"query"`
+	ArgCount int           `json:"arg_count"`
+	Duration time.Duration `json:"duration_ns"`
+	Err      string        `json:"error,omitempty"`
+}
+
+// QueryObserver receives executed SQL query events.
+type QueryObserver func(ctx context.Context, ev QueryEvent)
+
+type queryObserverKey struct{}
+
+var (
+	queryObsMu sync.RWMutex
+	queryObs   QueryObserver
+)
+
+// SetQueryObserver registers a global SQL query observer (nil disables).
+func SetQueryObserver(fn QueryObserver) {
+	queryObsMu.Lock()
+	queryObs = fn
+	queryObsMu.Unlock()
+}
+
+// WithQueryObserver attaches a request-scoped SQL query observer to ctx.
+func WithQueryObserver(ctx context.Context, fn QueryObserver) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, queryObserverKey{}, fn)
+}
+
+func observeQuery(ctx context.Context, query string, argCount int, start time.Time, err error) {
+	var ctxObs QueryObserver
+	if ctx != nil {
+		ctxObs, _ = ctx.Value(queryObserverKey{}).(QueryObserver)
+	}
+	queryObsMu.RLock()
+	globObs := queryObs
+	queryObsMu.RUnlock()
+	if ctxObs == nil && globObs == nil {
+		return
+	}
+	ev := QueryEvent{
+		Query:    compact(query),
+		ArgCount: argCount,
+		Duration: time.Since(start),
+	}
+	if err != nil {
+		ev.Err = err.Error()
+	}
+	if ctxObs != nil {
+		ctxObs(ctx, ev)
+	}
+	if globObs != nil {
+		globObs(ctx, ev)
+	}
+}
 
 // Executor is implemented by *sql.DB, *sql.Tx and *sql.Conn.
 type Executor interface {
@@ -168,8 +230,10 @@ func (d *DB) normalizeArgs(in []any) []any {
 
 // Exec runs an INSERT/UPDATE/DELETE/DDL statement.
 func (d *DB) Exec(ctx context.Context, query string, args ...any) (Result, error) {
+	start := time.Now()
 	q, a := d.prepare(query, args)
 	res, err := d.exec(ctx, true).ExecContext(ctx, q, a...)
+	observeQuery(ctx, q, len(a), start, err)
 	if err != nil {
 		return Result{}, wrap(err, query)
 	}
@@ -185,9 +249,12 @@ func (d *DB) Exec(ctx context.Context, query string, args ...any) (Result, error
 // "RETURNING id" to the query.
 func (d *DB) Insert(ctx context.Context, query string, args ...any) (int64, error) {
 	if d.dialect == Postgres && strings.Contains(strings.ToUpper(query), "RETURNING") {
+		start := time.Now()
 		var id int64
 		q, a := d.prepare(query, args)
-		if err := d.exec(ctx, true).QueryRowContext(ctx, q, a...).Scan(&id); err != nil {
+		err := d.exec(ctx, true).QueryRowContext(ctx, q, a...).Scan(&id)
+		observeQuery(ctx, q, len(a), start, err)
+		if err != nil {
 			return 0, wrap(err, query)
 		}
 		return id, nil
@@ -198,8 +265,10 @@ func (d *DB) Insert(ctx context.Context, query string, args ...any) (int64, erro
 
 // Rows runs a query and returns the raw *sql.Rows (remember to Close).
 func (d *DB) Rows(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	start := time.Now()
 	q, a := d.prepare(query, args)
 	rows, err := d.exec(ctx, isWrite(query)).QueryContext(ctx, q, a...)
+	observeQuery(ctx, q, len(a), start, err)
 	if err != nil {
 		return nil, wrap(err, query)
 	}
@@ -208,8 +277,11 @@ func (d *DB) Rows(ctx context.Context, query string, args ...any) (*sql.Rows, er
 
 // QueryRow runs a query that returns at most one row (raw *sql.Row).
 func (d *DB) QueryRow(ctx context.Context, query string, args ...any) *sql.Row {
+	start := time.Now()
 	q, a := d.prepare(query, args)
-	return d.exec(ctx, isWrite(query)).QueryRowContext(ctx, q, a...)
+	row := d.exec(ctx, isWrite(query)).QueryRowContext(ctx, q, a...)
+	observeQuery(ctx, q, len(a), start, nil)
+	return row
 }
 
 // Query returns all rows as maps (TEXT as string, numbers as int64/float64).

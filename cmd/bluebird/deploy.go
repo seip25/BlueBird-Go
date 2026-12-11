@@ -2,13 +2,20 @@ package main
 
 import (
 	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"sort"
+	"strconv"
 	"strings"
 	"text/template"
 	"time"
@@ -17,10 +24,32 @@ import (
 )
 
 type deployConfig struct {
-	Name, Mode, Domain, SSH, Path, User, Port, Proxy, Email, Arch string
-	WWW, Systemd, Certbot, UFW, Migrate, Seed                     bool
-	Key                                                           string
-	KeepReleases                                                  int
+	Name, Mode, Domain, SSH, SSHPort, SSHKey, Path, User, Port, Proxy, Email, Arch string
+	WWW, Systemd, Certbot, UFW, Migrate, Seed                                      bool
+	Key                                                                            string
+	KeepReleases                                                                   int
+}
+
+type releaseMeta struct {
+	Version string `json:"version"`
+	App     string `json:"app"`
+	Commit  string `json:"commit,omitempty"`
+	BuiltAt string `json:"built_at"`
+	OS      string `json:"os"`
+	Arch    string `json:"arch"`
+	SHA256  string `json:"sha256"`
+	HasEnv  bool   `json:"has_env"`
+	HasDB   bool   `json:"has_db"`
+}
+
+type deployOptions struct {
+	Tag       string
+	WithDB    bool
+	SyncEnv   bool
+	Setup     bool
+	SetupOnly bool
+	Yes       bool
+	NoBuild   bool
 }
 
 func (d deployConfig) Domains() string {
@@ -38,6 +67,53 @@ func (d deployConfig) CertbotDomains() string {
 		s += " -d www." + d.Domain
 	}
 	return s
+}
+
+func (d deployConfig) sshTargetAndPort() (target, port string) {
+	target = strings.TrimSpace(d.SSH)
+	port = strings.TrimSpace(d.SSHPort)
+	if idx := strings.LastIndex(target, ":"); idx > strings.LastIndex(target, "@") {
+		if p := target[idx+1:]; p != "" {
+			if _, err := strconv.Atoi(p); err == nil {
+				if port == "" {
+					port = p
+				}
+				target = target[:idx]
+			}
+		}
+	}
+	return target, port
+}
+
+func (d deployConfig) sshArgs(extra ...string) []string {
+	target, port := d.sshTargetAndPort()
+	var args []string
+	if port != "" && port != "22" {
+		args = append(args, "-p", port)
+	}
+	if d.SSHKey != "" {
+		args = append(args, "-i", d.SSHKey)
+	}
+	args = append(args, target)
+	args = append(args, extra...)
+	return args
+}
+
+func (d deployConfig) scpArgs(localPath, remotePath string, download bool) []string {
+	target, port := d.sshTargetAndPort()
+	var args []string
+	if port != "" && port != "22" {
+		args = append(args, "-P", port)
+	}
+	if d.SSHKey != "" {
+		args = append(args, "-i", d.SSHKey)
+	}
+	if download {
+		args = append(args, target+":"+remotePath, localPath)
+	} else {
+		args = append(args, localPath, target+":"+remotePath)
+	}
+	return args
 }
 
 type prompter struct {
@@ -102,16 +178,21 @@ func cmdDeployInit(args []string) error {
 
   1. Revisá deploy/.env.production (APP_KEY generada, no la subas a git).
   2. Preparar el servidor (una sola vez):   bluebird deploy --setup
-  3. Desplegar (cada vez):                  bluebird deploy
-  4. Volver atrás:                          bluebird deploy:rollback
+  3. Desplegar (versionado v1, v2, v3…):    bluebird deploy
+  4. Ver versiones en servidor:             bluebird deploy:list
+  5. Volver atrás:                          bluebird deploy:rollback [vN]
+  6. Logs en vivo:                          bluebird deploy:logs -f
+  7. Backup de base remota:                 bluebird deploy:backup --download
 `)
-	runSetupNow := defaultPrompter.askBool("¿Preparar el servidor ahora?", false)
-	runDeployNow := defaultPrompter.askBool("¿Desplegar ahora?", false)
-	if runSetupNow && !runDeployNow {
-		return runSetup(d)
-	}
-	if runDeployNow {
-		return runDeploy(d, runSetupNow)
+	if isInteractiveTerminal() {
+		runSetupNow := defaultPrompter.askBool("¿Preparar el servidor ahora?", false)
+		runDeployNow := defaultPrompter.askBool("¿Desplegar ahora?", false)
+		if runSetupNow && !runDeployNow {
+			return runSetup(d)
+		}
+		if runDeployNow {
+			return runDeploy(d, deployOptions{Setup: runSetupNow})
+		}
 	}
 	return nil
 }
@@ -127,9 +208,9 @@ func runDeployWizard(p *prompter, name string) (deployConfig, error) {
 	d.Domain = p.ask("Dominio", "example.com")
 	d.WWW = p.askBool("¿Incluir también www."+d.Domain+"?", false)
 	if d.Mode == "ssh" {
-		d.SSH = p.ask("Servidor SSH (usuario@host)", "root@"+d.Domain)
+		d.SSH = p.ask("Servidor SSH (usuario@host o usuario@host:puerto)", "root@"+d.Domain)
 	}
-	d.Path = p.ask("Carpeta en el servidor", "/opt/"+name)
+	d.Path = p.ask("Carpeta en el servidor", "/var/www/"+name)
 	d.User = p.ask("Usuario de sistema que corre la app", name)
 	d.Port = p.ask("Puerto interno de la app", "8000")
 	defaultArch := "amd64"
@@ -195,14 +276,7 @@ func writeDeployFiles(d deployConfig) error {
 		}
 		fmt.Println("  + " + file)
 	}
-	gi, _ := os.ReadFile(".gitignore")
-	if !strings.Contains(string(gi), "deploy/.env.production") {
-		f, err := os.OpenFile(".gitignore", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-		if err == nil {
-			fmt.Fprintln(f, "deploy/.env.production")
-			f.Close()
-		}
-	}
+	appendGitignoreEntries([]string{"deploy/.env.production", "deploy/v*/"})
 	return nil
 }
 
@@ -241,11 +315,17 @@ func parseDeployConfig(path string) (deployConfig, error) {
 		}
 		return strings.EqualFold(v, "true") || v == "1" || strings.EqualFold(v, "yes")
 	}
+	keep, _ := strconv.Atoi(m["KEEP_RELEASES"])
+	if keep <= 0 {
+		keep = 5
+	}
 	d := deployConfig{
 		Name:         m["APP"],
 		Mode:         m["MODE"],
 		Domain:       m["DOMAIN"],
 		SSH:          m["SSH"],
+		SSHPort:      m["SSH_PORT"],
+		SSHKey:       m["SSH_KEY"],
 		Path:         m["REMOTE"],
 		User:         m["APP_USER"],
 		Port:         m["PORT"],
@@ -258,7 +338,7 @@ func parseDeployConfig(path string) (deployConfig, error) {
 		UFW:          parseBool("UFW", false),
 		Migrate:      parseBool("MIGRATE", true),
 		Seed:         parseBool("SEED", false),
-		KeepReleases: 5,
+		KeepReleases: keep,
 	}
 	if d.Mode == "" {
 		d.Mode = "ssh"
@@ -279,17 +359,18 @@ func cmdDeploy(args []string) error {
 	if _, err := projectModule(); err != nil {
 		return err
 	}
-	setupOnly := false
-	withSetup := false
-	for _, a := range args {
-		switch a {
-		case "--setup":
-			withSetup = true
-		case "--setup-only":
-			setupOnly = true
-		default:
-			return fmt.Errorf("unknown flag %s", a)
-		}
+	fset := flag.NewFlagSet("deploy", flag.ContinueOnError)
+	var opts deployOptions
+	fset.StringVar(&opts.Tag, "tag", "", "custom release version tag (e.g. v1.2.0); defaults to auto-increment v1, v2, v3…")
+	fset.BoolVar(&opts.WithDB, "with-db", false, "include local database/app.db (backs up remote DB before uploading)")
+	fset.BoolVar(&opts.SyncEnv, "sync-env", false, "upload deploy/.env.production to shared/.env (asks confirmation)")
+	fset.BoolVar(&opts.Setup, "setup", false, "provision systemd, nginx/caddy, certbot and UFW before deploying")
+	fset.BoolVar(&opts.SetupOnly, "setup-only", false, "only provision the server without deploying a release")
+	fset.BoolVar(&opts.Yes, "yes", false, "skip confirmation prompts")
+	fset.BoolVar(&opts.Yes, "y", false, "skip confirmation prompts")
+	fset.BoolVar(&opts.NoBuild, "no-build", false, "skip CSS/React frontend build step")
+	if err := fset.Parse(args); err != nil {
+		return err
 	}
 
 	if _, err := os.Stat("deploy/config.env"); os.IsNotExist(err) {
@@ -306,10 +387,51 @@ func cmdDeploy(args []string) error {
 	if err != nil {
 		return err
 	}
-	if setupOnly {
+	if opts.SetupOnly {
 		return runSetup(d)
 	}
-	return runDeploy(d, withSetup)
+	return runDeploy(d, opts)
+}
+
+func cmdDeployList(args []string) error {
+	fmt.Println("Releases locales (deploy/v*):")
+	local := listLocalReleases("deploy")
+	if len(local) == 0 {
+		fmt.Println("  (ninguno todavía)")
+	} else {
+		for _, r := range local {
+			sha := r.SHA256
+			if len(sha) > 12 {
+				sha = sha[:12]
+			}
+			fmt.Printf("  %-10s  %s  %s/%s  sha256:%s  commit:%s\n", r.Version, r.BuiltAt, r.OS, r.Arch, sha, r.Commit)
+		}
+	}
+
+	if _, err := os.Stat("deploy/config.env"); err != nil {
+		return nil
+	}
+	d, err := parseDeployConfig("deploy/config.env")
+	if err != nil {
+		return err
+	}
+	if err := checkDeployPrereqs(d); err != nil {
+		return err
+	}
+	fmt.Printf("\nReleases en servidor (%s — %s/releases):\n", deployTargetLabel(d), d.Path)
+	script := fmt.Sprintf(`set -euo pipefail
+CUR=""
+if [ -L %s/current ]; then CUR=$(basename "$(readlink -f %s/current)"); fi
+if [ ! -d %s/releases ]; then echo "  (sin releases en servidor)"; exit 0; fi
+for r in $(ls -1t %s/releases); do
+  if [ "$r" = "$CUR" ]; then
+    echo "  * $r  (active -> current)"
+  else
+    echo "    $r"
+  fi
+done
+`, shellQuote(d.Path), shellQuote(d.Path), shellQuote(d.Path), shellQuote(d.Path))
+	return execRemoteScript(d, script)
 }
 
 func cmdRollback(args []string) error {
@@ -320,12 +442,243 @@ func cmdRollback(args []string) error {
 	if err != nil {
 		return err
 	}
-	script, err := renderDeployTpl("remote-rollback", remoteRollbackTpl, d)
+	if err := checkDeployPrereqs(d); err != nil {
+		return err
+	}
+	targetVersion := ""
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		targetVersion = sanitizeVersionTag(args[0])
+	}
+	data := struct {
+		deployConfig
+		TargetVersion string
+	}{d, targetVersion}
+	script, err := renderDeployTpl("remote-rollback", remoteRollbackTpl, data)
 	if err != nil {
 		return err
 	}
 	return execRemoteScript(d, script)
 }
+
+func cmdDeployLogs(args []string) error {
+	if _, err := os.Stat("deploy/config.env"); err != nil {
+		return errors.New("deploy/config.env not found: run `bluebird deploy:init` first")
+	}
+	fset := flag.NewFlagSet("deploy:logs", flag.ContinueOnError)
+	follow := fset.Bool("f", false, "follow logs in real time")
+	lines := fset.Int("n", 100, "number of log lines to display")
+	if err := fset.Parse(args); err != nil {
+		return err
+	}
+	d, err := parseDeployConfig("deploy/config.env")
+	if err != nil {
+		return err
+	}
+	if err := checkDeployPrereqs(d); err != nil {
+		return err
+	}
+	cmdStr := fmt.Sprintf("journalctl -u %s -n %d --no-pager", shellQuote(d.Name), *lines)
+	if *follow {
+		cmdStr = fmt.Sprintf("journalctl -u %s -n %d -f", shellQuote(d.Name), *lines)
+	}
+	if d.Mode == "local" {
+		return run("bash", "-c", cmdStr)
+	}
+	return run("ssh", d.sshArgs(cmdStr)...)
+}
+
+func cmdDeployBackup(args []string) error {
+	if _, err := os.Stat("deploy/config.env"); err != nil {
+		return errors.New("deploy/config.env not found: run `bluebird deploy:init` first")
+	}
+	fset := flag.NewFlagSet("deploy:backup", flag.ContinueOnError)
+	download := fset.Bool("download", false, "download the backup file to local storage/backups/")
+	if err := fset.Parse(args); err != nil {
+		return err
+	}
+	d, err := parseDeployConfig("deploy/config.env")
+	if err != nil {
+		return err
+	}
+	if err := checkDeployPrereqs(d); err != nil {
+		return err
+	}
+	ts := time.Now().Format("20060102-150405")
+	remoteFile := fmt.Sprintf("%s/shared/storage/backups/%s-%s.db.gz", d.Path, d.Name, ts)
+	script := fmt.Sprintf(`set -euo pipefail
+mkdir -p %s/shared/storage/backups
+cd %s/shared
+if [ -x %s/current/%s ]; then
+  %s/current/%s db:backup --gzip --out %s
+else
+  gzip -c %s/shared/database/app.db > %s
+fi
+echo "✓ Backup remoto creado: %s"
+`, shellQuote(d.Path), shellQuote(d.Path), shellQuote(d.Path), shellQuote(d.Name),
+		shellQuote(d.Path), shellQuote(d.Name), shellQuote(remoteFile),
+		shellQuote(d.Path), shellQuote(remoteFile), remoteFile)
+
+	if err := execRemoteScript(d, script); err != nil {
+		return err
+	}
+	if *download {
+		localDir := filepath.Join("storage", "backups")
+		if err := os.MkdirAll(localDir, 0o755); err != nil {
+			return err
+		}
+		localFile := filepath.Join(localDir, filepath.Base(remoteFile))
+		fmt.Printf("→ Descargando backup a %s\n", localFile)
+		if err := copyFromTarget(d, remoteFile, localFile); err != nil {
+			return err
+		}
+		fmt.Println("✓ Backup descargado:", localFile)
+	}
+	return nil
+}
+
+// ─── Versioned local release packaging ───────────────────────────────────────
+
+var versionNumRE = regexp.MustCompile(`^v(\d+)$`)
+
+func nextLocalVersion(deployDir, customTag string) (string, error) {
+	if strings.TrimSpace(customTag) != "" {
+		clean := sanitizeVersionTag(customTag)
+		if clean == "" {
+			return "", fmt.Errorf("invalid release tag %q", customTag)
+		}
+		return clean, nil
+	}
+	entries, err := os.ReadDir(deployDir)
+	if err != nil && !os.IsNotExist(err) {
+		return "", err
+	}
+	highest := 0
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		if m := versionNumRE.FindStringSubmatch(e.Name()); m != nil {
+			if n, err := strconv.Atoi(m[1]); err == nil && n > highest {
+				highest = n
+			}
+		}
+	}
+	return fmt.Sprintf("v%d", highest+1), nil
+}
+
+func sanitizeVersionTag(raw string) string {
+	var b strings.Builder
+	for _, r := range strings.TrimSpace(raw) {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '-' || r == '_' {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func packageLocalRelease(deployDir string, d deployConfig, version, binPath string, opts deployOptions) (string, *releaseMeta, error) {
+	relDir := filepath.Join(deployDir, version)
+	if err := os.MkdirAll(relDir, 0o755); err != nil {
+		return "", nil, err
+	}
+
+	destBin := filepath.Join(relDir, d.Name)
+	sha, err := copyFileAndHash(binPath, destBin, 0o755)
+	if err != nil {
+		return "", nil, fmt.Errorf("package binary: %w", err)
+	}
+
+	hasEnv := false
+	envSrc := filepath.Join(deployDir, ".env.production")
+	if _, err := os.Stat(envSrc); err == nil {
+		if _, err := copyFileAndHash(envSrc, filepath.Join(relDir, ".env.production"), 0o600); err == nil {
+			hasEnv = true
+		}
+	}
+
+	hasDB := false
+	if opts.WithDB {
+		dbPath := config.Get("DB_FILE", filepath.Join("database", "app.db"))
+		if _, err := os.Stat(dbPath); err != nil {
+			return "", nil, fmt.Errorf("--with-db requested but %s does not exist", dbPath)
+		}
+		if _, err := copyFileAndHash(dbPath, filepath.Join(relDir, "app.db"), 0o600); err != nil {
+			return "", nil, fmt.Errorf("package db: %w", err)
+		}
+		hasDB = true
+	}
+
+	meta := &releaseMeta{
+		Version: version,
+		App:     d.Name,
+		Commit:  gitShortCommit(),
+		BuiltAt: time.Now().UTC().Format(time.RFC3339),
+		OS:      "linux",
+		Arch:    d.Arch,
+		SHA256:  sha,
+		HasEnv:  hasEnv,
+		HasDB:   hasDB,
+	}
+	rawMeta, _ := json.MarshalIndent(meta, "", "  ")
+	if err := os.WriteFile(filepath.Join(relDir, "release.json"), rawMeta, 0o644); err != nil {
+		return "", nil, err
+	}
+	return relDir, meta, nil
+}
+
+func listLocalReleases(deployDir string) []releaseMeta {
+	entries, err := os.ReadDir(deployDir)
+	if err != nil {
+		return nil
+	}
+	var out []releaseMeta
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(deployDir, e.Name(), "release.json"))
+		if err != nil {
+			continue
+		}
+		var m releaseMeta
+		if json.Unmarshal(b, &m) == nil && m.Version != "" {
+			out = append(out, m)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].BuiltAt > out[j].BuiltAt })
+	return out
+}
+
+func copyFileAndHash(src, dst string, mode os.FileMode) (string, error) {
+	in, err := os.Open(src)
+	if err != nil {
+		return "", err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, mode)
+	if err != nil {
+		return "", err
+	}
+	h := sha256.New()
+	if _, err := io.Copy(io.MultiWriter(out, h), in); err != nil {
+		_ = out.Close()
+		return "", err
+	}
+	if err := out.Close(); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func gitShortCommit() string {
+	out, err := exec.Command("git", "rev-parse", "--short", "HEAD").Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// ─── Setup & Deploy Execution ────────────────────────────────────────────────
 
 func runSetup(d deployConfig) error {
 	if err := checkDeployPrereqs(d); err != nil {
@@ -363,17 +716,51 @@ func runSetup(d deployConfig) error {
 	if err := execRemoteScript(d, script); err != nil {
 		return err
 	}
-	fmt.Println("✓ Servidor listo. Ahora corré: bluebird deploy")
+	fmt.Println("✓ Servidor listo (systemd + " + d.Proxy + "). Ahora corré: bluebird deploy")
 	return nil
 }
 
-func runDeploy(d deployConfig, withSetup bool) error {
+func checkRemoteProvisioning(d deployConfig) (missing []string) {
+	if d.Systemd && !remoteFileExists(d, "/etc/systemd/system/"+d.Name+".service") {
+		missing = append(missing, "systemd ("+d.Name+".service)")
+	}
+	if d.Proxy == "nginx" && !remoteFileExists(d, "/etc/nginx/sites-available/"+d.Name) {
+		missing = append(missing, "Nginx (/etc/nginx/sites-available/"+d.Name+")")
+	}
+	if d.Proxy == "nginx" && d.Certbot && !remoteFileExists(d, "/etc/letsencrypt/live/"+d.Domain+"/fullchain.pem") {
+		missing = append(missing, "Certbot SSL ("+d.Domain+")")
+	}
+	return missing
+}
+
+func runDeploy(d deployConfig, opts deployOptions) error {
 	if err := checkDeployPrereqs(d); err != nil {
 		return err
 	}
-	if withSetup {
+
+	if opts.Setup {
 		if err := runSetup(d); err != nil {
 			return err
+		}
+	} else {
+		if missing := checkRemoteProvisioning(d); len(missing) > 0 {
+			fmt.Printf("! Falta configurar en el servidor: %s\n", strings.Join(missing, ", "))
+			if opts.Yes || (isInteractiveTerminal() && defaultPrompter.askBool("¿Querés configurar systemd / Nginx / Certbot automáticamente ahora?", true)) {
+				if err := runSetup(d); err != nil {
+					return err
+				}
+			}
+		}
+	}
+
+	if !opts.NoBuild {
+		if hasReactProject() {
+			if err := cmdReactBuild(nil); err != nil {
+				return err
+			}
+		}
+		if _, err := os.Stat(filepath.Join("resources", "css", "app.css")); err == nil && config.Get("TAILWIND_MODE") != "play" {
+			_ = cmdCSS([]string{"build"})
 		}
 	}
 
@@ -383,18 +770,31 @@ func runDeploy(d deployConfig, withSetup bool) error {
 	}
 	bin := filepath.Join("dist", fmt.Sprintf("%s-linux-%s", d.Name, d.Arch))
 
-	release := time.Now().Format("20060102150405")
-	releaseDir := d.Path + "/releases/" + release
-	fmt.Printf("→ Subiendo release %s (%s)\n", release, deployTargetLabel(d))
+	version, err := nextLocalVersion("deploy", opts.Tag)
+	if err != nil {
+		return err
+	}
+	relLocalDir, meta, err := packageLocalRelease("deploy", d, version, bin, opts)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("✓ Release local empaquetado en %s (sha256: %s)\n", relLocalDir, meta.SHA256[:12])
+
+	releaseDir := d.Path + "/releases/" + version
+	fmt.Printf("→ Subiendo release %s a %s:%s\n", version, deployTargetLabel(d), releaseDir)
 	if err := ensureRemoteDir(d, releaseDir); err != nil {
 		return err
 	}
-	if err := copyToTarget(d, bin, releaseDir+"/"+d.Name); err != nil {
+	if err := copyToTarget(d, filepath.Join(relLocalDir, d.Name), releaseDir+"/"+d.Name); err != nil {
 		return err
 	}
+	_ = copyToTarget(d, filepath.Join(relLocalDir, "release.json"), releaseDir+"/release.json")
 
+	// Handle .env.production safely: first deploy copies automatically; subsequent
+	// deploys only overwrite if --sync-env is passed AND confirmed.
 	firstDeploy := false
-	if !remoteFileExists(d, d.Path+"/shared/.env") {
+	remoteEnvExists := remoteFileExists(d, d.Path+"/shared/.env")
+	if !remoteEnvExists {
 		if _, err := os.Stat("deploy/.env.production"); err == nil {
 			firstDeploy = true
 			fmt.Println("→ Primer deploy: copiando deploy/.env.production a shared/.env")
@@ -405,13 +805,42 @@ func runDeploy(d deployConfig, withSetup bool) error {
 				return err
 			}
 		}
+	} else if opts.SyncEnv {
+		if _, err := os.Stat("deploy/.env.production"); err == nil {
+			ok := opts.Yes || (isInteractiveTerminal() && defaultPrompter.askBool("¿Sobrescribir shared/.env en producción con deploy/.env.production?", false))
+			if ok {
+				if err := copyToTarget(d, "deploy/.env.production", d.Path+"/shared/.env"); err != nil {
+					return err
+				}
+				fmt.Println("✓ shared/.env sincronizado")
+			}
+		}
+	}
+
+	// Optional database upload (ONLY when --with-db is explicitly specified, with mandatory remote backup first).
+	if opts.WithDB {
+		localDB := filepath.Join(relLocalDir, "app.db")
+		fmt.Println("→ Respaldando base de datos remota antes de subir database/app.db…")
+		backupScript := fmt.Sprintf(`set -euo pipefail
+mkdir -p %s/shared/database %s/shared/storage/backups
+if [ -f %s/shared/database/app.db ]; then
+  cp %s/shared/database/app.db %s/shared/storage/backups/pre-%s-$(date +%%Y%%m%%d-%%H%%M%%S).db
+fi
+`, shellQuote(d.Path), shellQuote(d.Path), shellQuote(d.Path), shellQuote(d.Path), shellQuote(d.Path), version)
+		if err := execRemoteScript(d, backupScript); err != nil {
+			return err
+		}
+		if err := copyToTarget(d, localDB, d.Path+"/shared/database/app.db"); err != nil {
+			return err
+		}
+		fmt.Println("✓ Base de datos subida (backup previo conservado en shared/storage/backups/)")
 	}
 
 	data := struct {
 		deployConfig
 		Release     string
 		FirstDeploy bool
-	}{d, release, firstDeploy}
+	}{d, version, firstDeploy}
 	script, err := renderDeployTpl("remote-deploy", remoteDeployTpl, data)
 	if err != nil {
 		return err
@@ -419,7 +848,7 @@ func runDeploy(d deployConfig, withSetup bool) error {
 	if err := execRemoteScript(d, script); err != nil {
 		return err
 	}
-	fmt.Printf("✓ Desplegado %s → https://%s\n", release, d.Domain)
+	fmt.Printf("✓ Desplegado %s → https://%s\n", version, d.Domain)
 	return nil
 }
 
@@ -460,7 +889,7 @@ func execRemoteScript(d deployConfig, script string) error {
 	if d.Mode == "local" {
 		cmd = exec.Command("bash", "-s")
 	} else {
-		cmd = exec.Command("ssh", d.SSH, "bash -s")
+		cmd = exec.Command("ssh", d.sshArgs("bash -s")...)
 	}
 	cmd.Stdin = strings.NewReader(strings.ReplaceAll(script, "\r\n", "\n"))
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
@@ -471,7 +900,7 @@ func ensureRemoteDir(d deployConfig, dir string) error {
 	if d.Mode == "local" {
 		return os.MkdirAll(dir, 0o755)
 	}
-	return run("ssh", d.SSH, "mkdir -p "+shellQuote(dir))
+	return run("ssh", d.sshArgs("mkdir -p "+shellQuote(dir))...)
 }
 
 func remoteFileExists(d deployConfig, path string) bool {
@@ -479,7 +908,7 @@ func remoteFileExists(d deployConfig, path string) bool {
 		_, err := os.Stat(path)
 		return err == nil
 	}
-	return exec.Command("ssh", d.SSH, "test -f "+shellQuote(path)).Run() == nil
+	return exec.Command("ssh", d.sshArgs("test -f "+shellQuote(path))...).Run() == nil
 }
 
 func copyToTarget(d deployConfig, localPath, remotePath string) error {
@@ -487,22 +916,18 @@ func copyToTarget(d deployConfig, localPath, remotePath string) error {
 		if err := os.MkdirAll(filepath.Dir(remotePath), 0o755); err != nil {
 			return err
 		}
-		inFile, err := os.Open(localPath)
-		if err != nil {
-			return err
-		}
-		defer inFile.Close()
-		outFile, err := os.Create(remotePath)
-		if err != nil {
-			return err
-		}
-		if _, err := io.Copy(outFile, inFile); err != nil {
-			outFile.Close()
-			return err
-		}
-		return outFile.Close()
+		_, err := copyFileAndHash(localPath, remotePath, 0o644)
+		return err
 	}
-	return run("scp", localPath, d.SSH+":"+remotePath)
+	return run("scp", d.scpArgs(localPath, remotePath, false)...)
+}
+
+func copyFromTarget(d deployConfig, remotePath, localPath string) error {
+	if d.Mode == "local" {
+		_, err := copyFileAndHash(remotePath, localPath, 0o644)
+		return err
+	}
+	return run("scp", d.scpArgs(localPath, remotePath, true)...)
 }
 
 func shellQuote(s string) string {
@@ -515,6 +940,8 @@ MODE=[[.Mode]]
 DOMAIN=[[.Domain]]
 WWW=[[.WWW]]
 SSH=[[.SSH]]
+SSH_PORT=[[.SSHPort]]
+SSH_KEY=[[.SSHKey]]
 REMOTE=[[.Path]]
 APP_USER=[[.User]]
 PORT=[[.Port]]
@@ -648,13 +1075,13 @@ const remoteSetupTpl = `set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 [[if .Systemd]]
 id -u [[.User]] >/dev/null 2>&1 || useradd --system --home [[.Path]] --shell /usr/sbin/nologin [[.User]]
-mkdir -p [[.Path]]/releases [[.Path]]/shared/database [[.Path]]/shared/storage
+mkdir -p [[.Path]]/releases [[.Path]]/shared/database [[.Path]]/shared/storage/backups
 chown -R [[.User]]:[[.User]] [[.Path]]/shared
 mv /tmp/[[.Name]].service /etc/systemd/system/[[.Name]].service
 systemctl daemon-reload
 systemctl enable [[.Name]]
 [[else]]
-mkdir -p [[.Path]]/releases [[.Path]]/shared/database [[.Path]]/shared/storage
+mkdir -p [[.Path]]/releases [[.Path]]/shared/database [[.Path]]/shared/storage/backups
 [[end]]
 [[- if eq .Proxy "nginx"]]
 apt-get update -y
@@ -685,8 +1112,15 @@ fi
 
 const remoteDeployTpl = `set -euo pipefail
 chmod +x [[.Path]]/releases/[[.Release]]/[[.Name]]
+mkdir -p [[.Path]]/shared/database [[.Path]]/shared/storage/backups
 [[if .Systemd]]chown -R [[.User]]:[[.User]] [[.Path]]/shared[[end]]
 if [ -f [[.Path]]/shared/.env ]; then chmod 600 [[.Path]]/shared/.env; fi
+
+PREV_TARGET=""
+if [ -L [[.Path]]/current ]; then
+  PREV_TARGET=$(readlink -f [[.Path]]/current || true)
+fi
+
 cd [[.Path]]/shared
 [[- if .Migrate]]
 [[if .Systemd]]sudo -u [[.User]] env APP_ENV=production [[.Path]]/releases/[[.Release]]/[[.Name]] migrate[[else]]env APP_ENV=production [[.Path]]/releases/[[.Release]]/[[.Name]] migrate[[end]]
@@ -694,29 +1128,50 @@ cd [[.Path]]/shared
 [[- if and .Seed .FirstDeploy]]
 [[if .Systemd]]sudo -u [[.User]] env APP_ENV=production [[.Path]]/releases/[[.Release]]/[[.Name]] seed[[else]]env APP_ENV=production [[.Path]]/releases/[[.Release]]/[[.Name]] seed[[end]]
 [[- end]]
+
 ln -sfn [[.Path]]/releases/[[.Release]] [[.Path]]/current
 [[- if .Systemd]]
 systemctl restart [[.Name]]
 sleep 1
+HEALTHY=0
 for i in 1 2 3 4 5 6 7 8 9 10; do
   if [[if eq .Proxy "none"]]systemctl is-active --quiet [[.Name]][[else]]curl -fsS http://127.0.0.1:[[.Port]]/healthz[[end]] >/dev/null 2>&1; then
-    echo "✓ healthy"; break
+    HEALTHY=1
+    echo "✓ healthy ([[.Release]])"
+    break
   fi
-  if [ $i -eq 10 ]; then echo "✗ health check failed, run: bluebird deploy:rollback"; journalctl -u [[.Name]] -n 30 --no-pager; exit 1; fi
   sleep 1
 done
+if [ "$HEALTHY" -ne 1 ]; then
+  echo "✗ health check failed for [[.Release]]"
+  journalctl -u [[.Name]] -n 30 --no-pager || true
+  if [ -n "$PREV_TARGET" ] && [ -d "$PREV_TARGET" ]; then
+    echo "↺ Auto-rollback → $PREV_TARGET"
+    ln -sfn "$PREV_TARGET" [[.Path]]/current
+    systemctl restart [[.Name]] || true
+  fi
+  exit 1
+fi
 [[- end]]
 cd [[.Path]]/releases && ls -1dt */ | tail -n +[[addKeep .KeepReleases]] | xargs -r rm -rf
 `
 
 const remoteRollbackTpl = `set -euo pipefail
 cd [[.Path]]/releases
+[[- if .TargetVersion]]
+TARGET="[[.TargetVersion]]"
+if [ ! -d "[[.Path]]/releases/$TARGET" ]; then
+  echo "Release $TARGET not found in [[.Path]]/releases"
+  exit 1
+fi
+[[- else]]
 CURRENT=$(basename "$(readlink -f [[.Path]]/current)")
-PREVIOUS=$(ls -1t | grep -v "^$CURRENT$" | head -n 1)
-if [ -z "$PREVIOUS" ]; then echo "No previous release"; exit 1; fi
-ln -sfn [[.Path]]/releases/$PREVIOUS [[.Path]]/current
+TARGET=$(ls -1t | grep -v "^$CURRENT$" | head -n 1)
+if [ -z "$TARGET" ]; then echo "No previous release"; exit 1; fi
+[[- end]]
+ln -sfn [[.Path]]/releases/$TARGET [[.Path]]/current
 [[if .Systemd]]systemctl restart [[.Name]][[end]]
-echo "✓ Rolled back to $PREVIOUS (migrations are not reverted automatically)"
+echo "✓ Rolled back to $TARGET (migrations are not reverted automatically)"
 `
 
 const setupTpl = `#!/usr/bin/env bash
@@ -753,11 +1208,20 @@ bluebird deploy:rollback "$@"
 
 const deployReadmeTpl = `# Deploy de [[.Name]]
 
-Estructura en el servidor:
+Estructura local de releases:
+
+    deploy/
+    ├── config.env
+    ├── .env.production
+    ├── v1/ (binario + release.json)
+    ├── v2/ (binario + release.json)
+    └── v3/ …
+
+Estructura en el servidor Ubuntu:
 
     [[.Path]]/
-    ├── current -> releases/<fecha>     # symlink a la versión activa
-    ├── releases/<fecha>/[[.Name]]      # binarios (se guardan los últimos 5)
+    ├── current -> releases/v1          # symlink a la versión activa
+    ├── releases/v1/[[.Name]]           # binarios versionados (se guardan los últimos [[.KeepReleases]])
     └── shared/                         # sobrevive a los deploys
         ├── .env                        # copiado de deploy/.env.production la primera vez
         ├── database/app.db
@@ -765,13 +1229,13 @@ Estructura en el servidor:
 
 Comandos:
 
-    bluebird deploy --setup     # primera vez: usuario, carpetas, systemd, [[.Proxy]], certbot, ufw
-    bluebird deploy             # compila, sube, migra, reinicia y verifica /healthz (sin bash local en Windows)
-    bluebird deploy:rollback    # vuelve a la versión anterior
-
-En el servidor:
-
-    systemctl status [[.Name]]
-    journalctl -u [[.Name]] -f
-    cd [[.Path]]/shared && sudo -u [[.User]] [[.Path]]/current/[[.Name]] db:backup
+    bluebird deploy --setup             # primera vez: usuario, carpetas, systemd, [[.Proxy]], certbot, ufw
+    bluebird deploy                     # compila, empaqueta deploy/vN, sube, migra, valida /healthz y auto-rollback si falla
+    bluebird deploy --tag v1.2.0        # usa una versión personalizada
+    bluebird deploy --with-db           # incluye database/app.db (respalda antes la DB remota)
+    bluebird deploy --sync-env          # actualiza shared/.env en producción (pide confirmación)
+    bluebird deploy:list                # lista versiones locales y remotas (marca current)
+    bluebird deploy:rollback [vN]       # vuelve a la versión anterior o a una específica
+    bluebird deploy:logs -f             # logs en vivo desde systemd (journalctl)
+    bluebird deploy:backup --download   # backup comprimido remoto + descarga local
 `

@@ -1,25 +1,24 @@
 {{/*
   Paginación para resultados db.Page[T] o page/totalPages manuales.
   <x-pagination :page=".users" base="/users" />
-  <x-pagination :current=".page" :total=".totalPages" base="/posts" param="p" />
 */}}
 {{ define "ui/pagination" }}{{ $cur := 1 }}{{ $tot := 1 }}{{ if .page }}{{ $cur = .page.Page }}{{ $tot = .page.TotalPages }}{{ else }}{{ $cur = int (or .current 1) }}{{ $tot = int (or .total 1) }}{{ end }}{{ $param := or .param "page" }}{{ $base := or .base "" }}
 {{ if gt $tot 1 }}
-<nav aria-label="Paginación" class="flex items-center justify-center gap-1.5 {{ .class }}">
+<nav aria-label="Paginación" class="flex items-center justify-center gap-1 {{ .class }}">
   {{ if gt $cur 1 }}
-    <a href="{{ $base }}?{{ $param }}={{ sub $cur 1 }}" class="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800" aria-label="Anterior">«</a>
+    <a href="{{ $base }}?{{ $param }}={{ sub $cur 1 }}" class="inline-flex h-9 min-w-9 items-center justify-center rounded-lg border border-input bg-background px-3 text-xs font-medium text-foreground shadow-xs transition hover:bg-accent hover:text-accent-foreground" aria-label="Anterior">«</a>
   {{ else }}
-    <span class="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold opacity-40 dark:border-slate-800 dark:bg-slate-900" aria-disabled="true">«</span>
+    <span class="inline-flex h-9 min-w-9 items-center justify-center rounded-lg border border-input bg-background px-3 text-xs font-medium text-muted-foreground opacity-40" aria-disabled="true">«</span>
   {{ end }}
   {{ range seq $tot }}
     {{ if or (eq . 1) (eq . $tot) (and (ge . (sub $cur 2)) (le . (add $cur 2))) }}
-      <a href="{{ $base }}?{{ $param }}={{ . }}" class="rounded-xl px-3.5 py-2 text-xs font-bold {{ if eq . $cur }}bg-blue-600 text-white shadow-sm{{ else }}border border-slate-200 bg-white hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800{{ end }}"{{ if eq . $cur }} aria-current="page"{{ end }}>{{ . }}</a>
+      <a href="{{ $base }}?{{ $param }}={{ . }}" class="inline-flex h-9 min-w-9 items-center justify-center rounded-lg px-3 text-xs font-medium transition {{ if eq . $cur }}bg-primary text-primary-foreground shadow-xs{{ else }}border border-input bg-background text-foreground hover:bg-accent hover:text-accent-foreground{{ end }}"{{ if eq . $cur }} aria-current="page"{{ end }}>{{ . }}</a>
     {{ end }}
   {{ end }}
   {{ if lt $cur $tot }}
-    <a href="{{ $base }}?{{ $param }}={{ add $cur 1 }}" class="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold hover:bg-slate-100 dark:border-slate-800 dark:bg-slate-900 dark:hover:bg-slate-800" aria-label="Siguiente">»</a>
+    <a href="{{ $base }}?{{ $param }}={{ add $cur 1 }}" class="inline-flex h-9 min-w-9 items-center justify-center rounded-lg border border-input bg-background px-3 text-xs font-medium text-foreground shadow-xs transition hover:bg-accent hover:text-accent-foreground" aria-label="Siguiente">»</a>
   {{ else }}
-    <span class="rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs font-bold opacity-40 dark:border-slate-800 dark:bg-slate-900" aria-disabled="true">»</span>
+    <span class="inline-flex h-9 min-w-9 items-center justify-center rounded-lg border border-input bg-background px-3 text-xs font-medium text-muted-foreground opacity-40" aria-disabled="true">»</span>
   {{ end }}
 </nav>
 {{ end }}

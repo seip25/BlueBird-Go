@@ -43,8 +43,9 @@ func NewError(code int, message string) *HTTPError {
 func NotFound(msg ...string) error     { return NewError(http.StatusNotFound, first(msg)) }
 func BadRequest(msg ...string) error   { return NewError(http.StatusBadRequest, first(msg)) }
 func Unauthorized(msg ...string) error { return NewError(http.StatusUnauthorized, first(msg)) }
-func Forbidden(msg ...string) error    { return NewError(http.StatusForbidden, first(msg)) }
-func Conflict(msg ...string) error     { return NewError(http.StatusConflict, first(msg)) }
+func Forbidden(msg ...string) error        { return NewError(http.StatusForbidden, first(msg)) }
+func MethodNotAllowed(msg ...string) error { return NewError(http.StatusMethodNotAllowed, first(msg)) }
+func Conflict(msg ...string) error         { return NewError(http.StatusConflict, first(msg)) }
 
 // Wrap attaches a status to an internal error (the message is shown, the error only logged).
 func Wrap(code int, err error, msg ...string) error {
@@ -153,6 +154,7 @@ var frameworkMessages = map[string]map[string]string{
 		"bluebird.http.503":   "El servicio no está disponible en este momento.",
 		"bluebird.title.404":  "Página no encontrada",
 		"bluebird.title.403":  "Acceso denegado",
+		"bluebird.title.405":  "Método no permitido",
 		"bluebird.title.500":  "Error del servidor",
 		"bluebird.title.401":  "No autorizado",
 	},
@@ -171,6 +173,7 @@ var frameworkMessages = map[string]map[string]string{
 		"bluebird.http.503":   "The service is temporarily unavailable.",
 		"bluebird.title.404":  "Page not found",
 		"bluebird.title.403":  "Forbidden",
+		"bluebird.title.405":  "Method not allowed",
 		"bluebird.title.500":  "Server error",
 		"bluebird.title.401":  "Unauthorized",
 	},

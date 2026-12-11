@@ -756,49 +756,92 @@ function bbConfirm(opts) {
 
 function bbCreateCommandPalette() {
   const backdrop = document.createElement("div");
-  backdrop.className = "bb-command-backdrop hidden fixed inset-0 z-[9998] bg-slate-950/50 backdrop-blur-sm flex items-start justify-center pt-20 p-4";
-  backdrop.innerHTML = `<div class="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl shadow-2xl max-w-xl w-full overflow-hidden" role="dialog" aria-modal="true">
-      <div class="flex items-center gap-3 px-4 py-3.5 border-b border-slate-100 dark:border-slate-800">
-        <span class="text-slate-400">🔍</span>
-        <input type="text" class="command-input flex-1 bg-transparent text-sm text-slate-800 dark:text-slate-100 placeholder-slate-400 focus:outline-none" placeholder="Buscar…" aria-label="Buscar" />
-        <kbd class="px-2 py-0.5 text-[10px] font-bold rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-slate-500">ESC</kbd>
+  backdrop.className = "bb-command-backdrop hidden fixed inset-0 z-[9998] bg-black/50 backdrop-blur-sm flex items-start justify-center pt-[12vh] p-4";
+  backdrop.innerHTML = `<div class="bg-popover text-popover-foreground border border-border rounded-xl shadow-2xl max-w-xl w-full overflow-hidden" role="dialog" aria-modal="true" aria-label="Command palette">
+      <div class="flex items-center gap-3 px-4 py-3 border-b border-border">
+        <svg class="h-4 w-4 text-muted-foreground shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+        <input type="text" class="command-input flex-1 bg-transparent text-sm text-foreground placeholder:text-muted-foreground focus:outline-none" placeholder="Buscar páginas o comandos…" aria-label="Buscar" />
+        <kbd class="px-1.5 py-0.5 text-[10px] font-mono font-medium rounded border border-border bg-muted text-muted-foreground">ESC</kbd>
       </div>
-      <div class="command-list max-h-80 overflow-y-auto p-2 space-y-1"></div>
+      <div class="command-list max-h-80 overflow-y-auto p-1.5 space-y-0.5"></div>
+      <div class="flex items-center justify-between border-t border-border bg-muted/40 px-3.5 py-2 text-[11px] text-muted-foreground">
+        <span>↑↓ navegar · ↵ abrir</span>
+        <span>Ctrl+K / ⌘K</span>
+      </div>
     </div>`;
   document.body.appendChild(backdrop);
+
+  const visibleItems = () => Array.from(backdrop.querySelectorAll(".command-item")).filter((i) => i.style.display !== "none");
+  const setActive = (idx) => {
+    const items = visibleItems();
+    items.forEach((el, i) => {
+      const on = i === idx;
+      el.dataset.active = on ? "1" : "0";
+      el.classList.toggle("bg-accent", on);
+      el.classList.toggle("text-accent-foreground", on);
+      if (on) el.scrollIntoView({ block: "nearest" });
+    });
+  };
+  const activate = (item) => {
+    bb("command", { action: "close" });
+    const idx = Number(item.getAttribute("data-idx"));
+    const entry = backdrop._bbItems && backdrop._bbItems[idx];
+    if (entry && typeof entry.action === "function") {
+      entry.action();
+      return;
+    }
+    const href = item.getAttribute("data-href");
+    if (href) Bluebird.navigate(href);
+  };
+
   backdrop.addEventListener("click", (e) => {
     if (e.target === backdrop) bb("command", { action: "close" });
     const item = e.target.closest(".command-item");
-    if (item) {
-      bb("command", { action: "close" });
-      const href = item.getAttribute("data-href");
-      if (href) Bluebird.navigate(href);
-    }
+    if (item) activate(item);
   });
   const input = backdrop.querySelector(".command-input");
   input.addEventListener("input", () => {
     const q = input.value.toLowerCase().trim();
     backdrop.querySelectorAll(".command-item").forEach((i) => (i.style.display = i.textContent.toLowerCase().includes(q) ? "flex" : "none"));
+    setActive(0);
   });
   input.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") {
-      const first = Array.from(backdrop.querySelectorAll(".command-item")).find((i) => i.style.display !== "none");
-      if (first) first.click();
+    const items = visibleItems();
+    if (!items.length) return;
+    const cur = Math.max(0, items.findIndex((i) => i.dataset.active === "1"));
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      setActive((cur + 1) % items.length);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      setActive((cur - 1 + items.length) % items.length);
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      activate(items[cur] || items[0]);
     }
   });
   return backdrop;
 }
 
-/** Items: Bluebird.commands = [{label, href}] plus every a[data-command] of the page. */
+/** Items: Bluebird.commands = [{label, href, shortcut, action}] plus every a[data-command] of the page. */
 function bbFillCommands(backdrop) {
   const list = backdrop.querySelector(".command-list");
   const items = (window.Bluebird.commands || []).slice();
   document.querySelectorAll("a[data-command]").forEach((a) => items.push({ label: a.getAttribute("data-command") || a.textContent.trim(), href: a.getAttribute("href") }));
   if (!items.length) items.push({ label: "Inicio", href: "/" });
   const seen = new Set();
-  list.innerHTML = items
-    .filter((i) => i.href && !seen.has(i.href) && seen.add(i.href))
-    .map((i) => `<div class="command-item flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer" data-href="${bbEscapeAttr(i.href)}"><span>${bbEscapeHtml(i.label)}</span><kbd class="text-xs text-slate-400">↵</kbd></div>`)
+  const filtered = items.filter((i) => {
+    const key = i.href || i.label;
+    if (!key || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  backdrop._bbItems = filtered;
+  list.innerHTML = filtered
+    .map(
+      (i, idx) =>
+        `<div class="command-item flex items-center justify-between px-3 py-2 rounded-lg text-sm font-medium text-foreground hover:bg-accent hover:text-accent-foreground cursor-pointer transition-colors ${idx === 0 ? "bg-accent text-accent-foreground" : ""}" data-idx="${idx}" data-active="${idx === 0 ? "1" : "0"}" data-href="${bbEscapeAttr(i.href || "")}"><span>${bbEscapeHtml(i.label)}</span><kbd class="text-[11px] font-mono text-muted-foreground">${bbEscapeHtml(i.shortcut || "↵")}</kbd></div>`
+    )
     .join("");
 }
 

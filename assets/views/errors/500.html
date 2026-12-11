@@ -1,0 +1,17 @@
+<section class="flex min-h-[78vh] items-center justify-center px-4 py-16">
+  <div class="w-full max-w-xl rounded-xl border border-border bg-card p-8 text-center text-card-foreground shadow-xs">
+    <div class="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-destructive/10 text-destructive">
+      <svg class="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 9v3.75m9-.75a9 9 0 1 1-18 0 9 9 0 0 1 18 0Zm-9 3.75h.008v.008H12v-.008Z"/></svg>
+    </div>
+    <p class="mt-4 font-mono text-xs font-semibold uppercase tracking-widest text-muted-foreground">Error 500</p>
+    <h1 class="mt-2 text-2xl font-bold tracking-tight">{{ .Error.Title }}</h1>
+    <p class="mt-2 text-sm text-muted-foreground">{{ .Error.Message }}</p>
+    {{ with .Error.Detail }}
+      <pre class="mt-6 max-h-96 overflow-auto rounded-lg border border-destructive/30 bg-destructive/5 p-4 text-left font-mono text-xs text-destructive">{{ . }}</pre>
+    {{ end }}
+    <div class="mt-6 flex flex-wrap justify-center gap-2.5">
+      <a href="/" class="inline-flex h-9 items-center justify-center rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground shadow-xs transition hover:bg-primary/90">{{ $.T "bluebird.home" }}</a>
+      <button type="button" onclick="location.reload()" class="inline-flex h-9 items-center justify-center rounded-lg border border-input bg-background px-4 text-sm font-medium text-foreground shadow-xs transition hover:bg-accent hover:text-accent-foreground cursor-pointer">Reintentar</button>
+    </div>
+  </div>
+</section>

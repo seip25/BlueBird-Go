@@ -95,9 +95,20 @@ func TestNewMinimalAndMakeGenerators(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(routesAfterAdmin), "admin.Mount(a, admin.Options{})") ||
+	if !strings.Contains(string(routesAfterAdmin), "admin.Mount(a, admin.Options{Require2FA: true})") ||
 		!strings.Contains(string(routesAfterAdmin), `"github.com/seip25/bluebird-go/admin"`) {
 		t.Fatalf("make:admin did not update app/routes.go:\n%s", routesAfterAdmin)
+	}
+
+	if err := cmdMakeModel([]string{"Invoice", "--fields", "Number:string!,Total:float,Notes:string?", "--yes"}); err != nil {
+		t.Fatalf("cmdMakeModel --fields: %v", err)
+	}
+	invBytes, err := os.ReadFile(filepath.Join(demoDir, "app", "models", "invoice.go"))
+	if err != nil {
+		t.Fatalf("read invoice.go: %v", err)
+	}
+	if !strings.Contains(string(invBytes), `db:"unique"`) || !strings.Contains(string(invBytes), `*string`) {
+		t.Fatalf("unexpected generated model:\n%s", invBytes)
 	}
 }
 

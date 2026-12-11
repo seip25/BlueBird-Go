@@ -1,16 +1,17 @@
 {{/*
   <x-alert tone="danger" title="No se pudo guardar" dismissible>{{ .message }}</x-alert>
-  tone: info | success | warning | danger
+  tone: default | info | success | warning | danger | destructive
   <x-badge tone="success" dot>Pagado</x-badge>
+  badge tone: default | primary | secondary | outline | neutral | success | warning | danger | destructive
 */}}
 {{ define "ui/alert" }}{{ $t := or .tone "info" }}{{ $msg := or .slot .text }}
-<div role="{{ if eq $t "danger" }}alert{{ else }}status{{ end }}" class="rounded-xl border px-4 py-3 text-sm {{ if eq $t "success" }}border-emerald-200 bg-emerald-50 text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-100{{ else if eq $t "warning" }}border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-900 dark:bg-amber-950/40 dark:text-amber-100{{ else if eq $t "danger" }}border-red-200 bg-red-50 text-red-900 dark:border-red-900 dark:bg-red-950/40 dark:text-red-100{{ else }}border-blue-200 bg-blue-50 text-blue-900 dark:border-blue-900 dark:bg-blue-950/40 dark:text-blue-100{{ end }} {{ .class }}" {{ if .dismissible }}data-removable{{ end }}>
+<div role="{{ if or (eq $t "danger") (eq $t "destructive") }}alert{{ else }}status{{ end }}" class="relative rounded-xl border px-4 py-3.5 text-sm {{ if eq $t "success" }}border-emerald-500/30 bg-emerald-500/10 text-emerald-900 dark:text-emerald-200{{ else if eq $t "warning" }}border-amber-500/30 bg-amber-500/10 text-amber-900 dark:text-amber-200{{ else if or (eq $t "danger") (eq $t "destructive") }}border-destructive/40 bg-destructive/10 text-destructive{{ else if eq $t "default" }}border-border bg-card text-card-foreground{{ else }}border-border bg-muted/60 text-foreground{{ end }} {{ .class }}" {{ if .dismissible }}data-removable{{ end }}>
   <div class="flex items-start justify-between gap-3">
-    <div>{{ with .title }}<p class="font-semibold">{{ . }}</p>{{ end }}{{ with $msg }}<p class="{{ if $.title }}mt-0.5 opacity-90{{ end }}">{{ . }}</p>{{ end }}</div>
-    {{ if .dismissible }}<button type="button" data-remove class="opacity-60 hover:opacity-100" aria-label="Cerrar">&times;</button>{{ end }}
+    <div class="space-y-0.5">{{ with .title }}<p class="font-semibold leading-none tracking-tight">{{ . }}</p>{{ end }}{{ with $msg }}<p class="{{ if $.title }}pt-1 text-xs opacity-90{{ end }} leading-relaxed">{{ . }}</p>{{ end }}</div>
+    {{ if .dismissible }}<button type="button" data-remove class="rounded-md p-0.5 opacity-60 transition hover:opacity-100" aria-label="Cerrar">&times;</button>{{ end }}
   </div>
 </div>
 {{ end }}
-{{ define "ui/badge" }}{{ $t := or .tone "neutral" }}
-<span class="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-semibold {{ if eq $t "success" }}bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200{{ else if eq $t "warning" }}bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-200{{ else if eq $t "danger" }}bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-200{{ else if eq $t "primary" }}bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-200{{ else }}bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-200{{ end }} {{ .class }}">{{ if .dot }}<span class="h-1.5 w-1.5 rounded-full bg-current"></span>{{ end }}{{ or .slot .text }}</span>
+{{ define "ui/badge" }}{{ $t := or .tone .variant "neutral" }}
+<span class="inline-flex items-center gap-1.5 rounded-md border px-2.5 py-0.5 text-xs font-semibold transition-colors {{ if eq $t "success" }}border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300{{ else if eq $t "warning" }}border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300{{ else if or (eq $t "danger") (eq $t "destructive") }}border-transparent bg-destructive text-destructive-foreground{{ else if or (eq $t "primary") (eq $t "default") }}border-transparent bg-primary text-primary-foreground{{ else if eq $t "outline" }}border-border bg-transparent text-foreground{{ else }}border-transparent bg-secondary text-secondary-foreground{{ end }} {{ .class }}">{{ if .dot }}<span class="h-1.5 w-1.5 rounded-full bg-current"></span>{{ end }}{{ or .slot .text }}</span>
 {{ end }}

@@ -194,3 +194,80 @@ func TestAdminGuardsAndCRUD(t *testing.T) {
 		t.Fatalf("expected 0 active articles after soft-delete, got %d", page2.Total)
 	}
 }
+
+func TestAdminTwoFactorFlow(t *testing.T) {
+	ta := bluebird.NewTestApp(t, bluebird.WithConfig(map[string]string{
+		"APP_KEY": strings.Repeat("a", 40),
+	}))
+	Mount(ta.App, Options{Models: []any{&Article{}}, Require2FA: true})
+	adminID := &auth.Identity{ID: 7, Name: "Admin2FA", Email: "admin@example.com", Role: "admin", SessionID: "sid-7"}
+
+	// With Require2FA=true, accessing /admin redirects to /admin/2fa?enroll=1.
+	res := ta.DoAs(adminID, ta.NewRequest(http.MethodGet, "/admin", nil))
+	if res.Code != http.StatusFound || !strings.Contains(res.Header().Get("Location"), "/admin/2fa") {
+		t.Fatalf("expected redirect to /admin/2fa, got %d loc=%q", res.Code, res.Header().Get("Location"))
+	}
+
+	// Setup page renders inline SVG QR and Base32 secret.
+	resSetup := ta.DoAs(adminID, ta.NewRequest(http.MethodGet, "/admin/2fa", nil))
+	if resSetup.Code != http.StatusOK {
+		t.Fatalf("GET /admin/2fa = %d: %s", resSetup.Code, resSetup.String())
+	}
+	body := resSetup.String()
+	if !strings.Contains(body, "<svg") || !strings.Contains(body, "admin-totp-secret") {
+		t.Fatalf("expected inline SVG QR and secret on /admin/2fa")
+	}
+	mSecret := regexp.MustCompile(`id="admin-totp-secret"[^>]*>([A-Z2-7]+)<`).FindStringSubmatch(body)
+	if mSecret == nil {
+		t.Fatalf("could not extract Base32 secret from /admin/2fa")
+	}
+	secret := mSecret[1]
+	tok, ck := csrfFromHTML(t, resSetup)
+	var setupCookie *http.Cookie
+	for _, c := range resSetup.Cookies() {
+		if c.Name == admin2FASetupCookie {
+			setupCookie = c
+		}
+	}
+	if setupCookie == nil {
+		t.Fatal("missing setup cookie")
+	}
+
+	// Compute valid TOTP code using otp package via current secret & enable 2FA.
+	code := testGenerateTOTP(secret)
+	form := url.Values{"_csrf": {tok}, "code": {code}}
+	reqEnable := ta.NewRequest(http.MethodPost, "/admin/2fa/enable", strings.NewReader(form.Encode()))
+	reqEnable.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	reqEnable.AddCookie(&http.Cookie{Name: "bb_csrf", Value: ck})
+	reqEnable.AddCookie(setupCookie)
+	resEnable := ta.DoAs(adminID, reqEnable)
+	if resEnable.Code != http.StatusOK {
+		t.Fatalf("POST /admin/2fa/enable = %d: %s", resEnable.Code, resEnable.String())
+	}
+	if !strings.Contains(resEnable.String(), "admin-recovery-codes") {
+		t.Fatalf("expected 8 recovery codes shown on enable")
+	}
+
+	// Extract verified cookie -> /admin now succeeds.
+	var verifiedCookie *http.Cookie
+	for _, c := range resEnable.Cookies() {
+		if c.Name == admin2FACookie {
+			verifiedCookie = c
+		}
+	}
+	if verifiedCookie == nil {
+		t.Fatal("expected bb_admin_2fa_ok cookie after enable")
+	}
+	reqOK := ta.NewRequest(http.MethodGet, "/admin", nil)
+	reqOK.AddCookie(verifiedCookie)
+	if resOK := ta.DoAs(adminID, reqOK); resOK.Code != http.StatusOK {
+		t.Fatalf("expected /admin 200 with verified 2FA cookie, got %d", resOK.Code)
+	}
+
+	// Without the verified cookie, /admin redirects to /admin/2fa/verify.
+	resChal := ta.DoAs(adminID, ta.NewRequest(http.MethodGet, "/admin", nil))
+	if resChal.Code != http.StatusFound || !strings.Contains(resChal.Header().Get("Location"), "/admin/2fa/verify") {
+		t.Fatalf("expected redirect to /admin/2fa/verify, got %d loc=%q", resChal.Code, resChal.Header().Get("Location"))
+	}
+}
+

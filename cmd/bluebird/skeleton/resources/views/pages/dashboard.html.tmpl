@@ -1,10 +1,15 @@
 <section class="mx-auto max-w-6xl space-y-8 px-4 py-10">
   <div class="flex flex-wrap items-center justify-between gap-3">
     <div>
-      <h1 class="text-3xl font-black tracking-tight">{{ .T "dashboard.welcome" "name" .User.Name }}</h1>
-      <p class="mt-1 text-sm text-slate-500">{{ .T "dashboard.subtitle" }}</p>
+      <h1 class="text-2xl font-bold tracking-tight">{{ .T "dashboard.welcome" "name" .User.Name }}</h1>
+      <p class="mt-1 text-sm text-muted-foreground">{{ .T "dashboard.subtitle" }}</p>
     </div>
-    <x-button href="/account/2fa" variant="outline" size="sm">{{ .T "auth.2fa.settings" }}</x-button>
+    <div class="flex items-center gap-2">
+      {{ if .HasRole "admin" }}
+        <x-button href="/admin" variant="secondary" size="sm">Panel Admin</x-button>
+      {{ end }}
+      <x-button href="/account/2fa" variant="outline" size="sm">{{ .T "auth.2fa.settings" }}</x-button>
+    </div>
   </div>
 
   <div class="grid gap-4 sm:grid-cols-3">
@@ -14,8 +19,8 @@
   </div>
 
   {{ if .HasRole "admin" }}
-    <div class="space-y-3">
-      <h2 class="text-lg font-bold">{{ .T "dashboard.users" }}</h2>
+    <div class="space-y-3 rounded-xl border border-border bg-card p-5 shadow-xs">
+      <h2 class="text-base font-semibold tracking-tight">{{ .T "dashboard.users" }}</h2>
       <x-datatable columns="id:ID,name:Nombre,email:Email,role:Rol,created_at:Alta" id="users-table" url="/api/users" dataKey="data" :rowsPerPage="10" />
     </div>
   {{ else }}

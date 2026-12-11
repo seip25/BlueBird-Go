@@ -1,20 +1,22 @@
 {{/*
-  Botón / link con estilo de botón.
-  <x-button type="submit" variant="primary" size="md">Guardar</x-button>
+  Botón / link estilo shadcn/ui.
+  <x-button type="submit" variant="default" size="md">Guardar</x-button>
   <x-button href="/posts/new" variant="outline">Nuevo</x-button>
-  variant: primary | secondary | outline | ghost | danger | success   size: sm | md | lg
-  Otros: block, :attrs='safeAttr "data-confirm=\"¿Seguro?\""', class, id, disabled
+  variant: default | primary | secondary | outline | ghost | destructive | danger | success | link
+  size: sm | md | lg | icon
+  Otros: block, loading, loadingText, disabled, class, id, attrs
 */}}
-{{ define "ui/button" }}{{ $v := or .variant "primary" }}{{ $s := or .size "md" }}
-{{ $cls := "inline-flex items-center justify-center gap-2 rounded-xl font-semibold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500/50 disabled:opacity-50 disabled:pointer-events-none cursor-pointer" }}
-{{ if eq $v "primary" }}{{ $cls = print $cls " bg-blue-600 text-white hover:bg-blue-700 shadow-sm" }}
-{{ else if eq $v "secondary" }}{{ $cls = print $cls " bg-slate-100 text-slate-900 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700" }}
-{{ else if eq $v "outline" }}{{ $cls = print $cls " border border-slate-300 bg-white text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100 dark:hover:bg-slate-800" }}
-{{ else if eq $v "ghost" }}{{ $cls = print $cls " text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800" }}
-{{ else if eq $v "danger" }}{{ $cls = print $cls " bg-red-600 text-white hover:bg-red-700 shadow-sm" }}
-{{ else if eq $v "success" }}{{ $cls = print $cls " bg-emerald-600 text-white hover:bg-emerald-700 shadow-sm" }}{{ end }}
-{{ if eq $s "sm" }}{{ $cls = print $cls " px-3 py-1.5 text-xs" }}{{ else if eq $s "lg" }}{{ $cls = print $cls " px-6 py-3 text-base" }}{{ else }}{{ $cls = print $cls " px-4 py-2.5 text-sm" }}{{ end }}
+{{ define "ui/button" }}{{ $v := or .variant "default" }}{{ $s := or .size "md" }}
+{{ $cls := "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background disabled:pointer-events-none disabled:opacity-50 cursor-pointer" }}
+{{ if or (eq $v "default") (eq $v "primary") }}{{ $cls = print $cls " bg-primary text-primary-foreground shadow-xs hover:bg-primary/90" }}
+{{ else if eq $v "secondary" }}{{ $cls = print $cls " bg-secondary text-secondary-foreground shadow-xs hover:bg-secondary/80" }}
+{{ else if eq $v "outline" }}{{ $cls = print $cls " border border-input bg-background text-foreground shadow-xs hover:bg-accent hover:text-accent-foreground" }}
+{{ else if eq $v "ghost" }}{{ $cls = print $cls " text-foreground hover:bg-accent hover:text-accent-foreground" }}
+{{ else if or (eq $v "destructive") (eq $v "danger") }}{{ $cls = print $cls " bg-destructive text-destructive-foreground shadow-xs hover:bg-destructive/90" }}
+{{ else if eq $v "success" }}{{ $cls = print $cls " bg-emerald-600 text-white shadow-xs hover:bg-emerald-700" }}
+{{ else if eq $v "link" }}{{ $cls = print $cls " text-primary underline-offset-4 hover:underline" }}{{ end }}
+{{ if eq $s "sm" }}{{ $cls = print $cls " h-8 px-3 text-xs" }}{{ else if eq $s "lg" }}{{ $cls = print $cls " h-11 px-6 text-sm" }}{{ else if eq $s "icon" }}{{ $cls = print $cls " h-9 w-9 p-0" }}{{ else }}{{ $cls = print $cls " h-9 px-4 py-2 text-sm" }}{{ end }}
 {{ if .block }}{{ $cls = print $cls " w-full" }}{{ end }}
 {{ if .href }}<a href="{{ .href }}" class="{{ $cls }} {{ .class }}"{{ with .id }} id="{{ . }}"{{ end }} {{ .attrs }}>{{ or .slot .text }}</a>
-{{ else }}<button type="{{ or .type "button" }}" class="{{ $cls }} {{ .class }}"{{ with .id }} id="{{ . }}"{{ end }}{{ if .disabled }} disabled{{ end }} {{ .attrs }}>{{ or .slot .text }}</button>{{ end }}
+{{ else }}<button type="{{ or .type "button" }}" class="{{ $cls }} {{ .class }}"{{ with .id }} id="{{ . }}"{{ end }}{{ if or .disabled .loading }} disabled{{ end }}{{ if .loading }} aria-busy="true"{{ end }}{{ with .loadingText }} data-loading-text="{{ . }}"{{ end }} {{ .attrs }}>{{ if .loading }}<svg class="h-4 w-4 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8v4a4 4 0 00-4 4H4z"></path></svg>{{ end }}{{ or .slot .text }}</button>{{ end }}
 {{ end }}

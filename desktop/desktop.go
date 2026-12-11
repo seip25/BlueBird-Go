@@ -44,8 +44,16 @@ type Options struct {
 	TrayIcon      []byte        // optional PNG/ICO bytes for the system tray icon
 	TrayOpenLabel string        // tray menu label to reopen window (default "Abrir <Name>")
 	TrayExitLabel string        // tray menu label to exit (default "Salir")
+	EnableLAN     bool          // expose app on LAN (0.0.0.0:0) protected by 6-digit OTP + QR (DESKTOP_LAN)
+	LAN           *LANBridge    // optional pre-created LANBridge (created automatically when EnableLAN is true)
+	Preferences   *Preferences  // optional pre-opened Preferences store
+	UpdateURL     string        // optional latest.json URL for auto-updater (DESKTOP_UPDATE_URL)
+	Version       string        // current app version for auto-updater comparisons
+	BackupDir     string        // backup directory (default <DataDir>/backups)
+	OnBackup      func(context.Context) (string, error)
+	OnRestore     func(context.Context, string) error
 
-	// Register mounts the alive endpoint on the app (provided by bluebird).
+	// Register mounts desktop endpoints on the app (provided by bluebird).
 	Register func(path string, h http.Handler)
 	// Serve runs the app on the listener until ctx is cancelled.
 	Serve func(ctx context.Context, ln net.Listener) error
@@ -57,7 +65,23 @@ var (
 	activeQuit       func()
 	activeTracker    *tracker
 	activeURL        string
+	activeLAN        *LANBridge
+	activePrefs      *Preferences
 )
+
+// ActiveLAN returns the running desktop instance's LANBridge, if LAN mode is active.
+func ActiveLAN() *LANBridge {
+	activeMu.Lock()
+	defer activeMu.Unlock()
+	return activeLAN
+}
+
+// ActivePreferences returns the running desktop instance's Preferences store, if initialized.
+func ActivePreferences() *Preferences {
+	activeMu.Lock()
+	defer activeMu.Unlock()
+	return activePrefs
+}
 
 // SetKeepAlive dynamically enables or disables preventing idle exit while running
 // (useful when the user toggles LAN/mobile QR access from settings).
@@ -164,11 +188,16 @@ func Run(ctx context.Context, o Options) error {
 	if o.IdleExit <= 0 {
 		o.IdleExit = 4 * time.Second
 	}
+	lanEnabled := o.EnableLAN || config.Bool("DESKTOP_LAN", false)
 	if o.ListenAddr == "" {
-		o.ListenAddr = config.Get("DESKTOP_ADDR", "127.0.0.1:0")
+		if lanEnabled {
+			o.ListenAddr = config.Get("DESKTOP_ADDR", "0.0.0.0:0")
+		} else {
+			o.ListenAddr = config.Get("DESKTOP_ADDR", "127.0.0.1:0")
+		}
 	}
 	trayEnabled := o.Tray || config.Bool("DESKTOP_TRAY", false)
-	noIdle := o.NoIdleExit || config.Bool("DESKTOP_NO_IDLE_EXIT", false) || isIdleExitDisabledEnv() || trayEnabled
+	noIdle := o.NoIdleExit || config.Bool("DESKTOP_NO_IDLE_EXIT", false) || isIdleExitDisabledEnv() || trayEnabled || lanEnabled
 
 	lockFile := filepath.Join(o.DataDir, "instance.json")
 	// Single instance: if another one is alive, just open a new window.
@@ -201,22 +230,62 @@ func Run(ctx context.Context, o Options) error {
 		}
 		return false
 	}
+	var lanBridge *LANBridge
+	if lanEnabled {
+		lanBridge = o.LAN
+		if lanBridge == nil {
+			lanBridge = NewLANBridge()
+		}
+		lanBridge.SetBaseURL(lanBaseURL(ln.Addr().String()))
+	}
+	prefs := o.Preferences
+	if prefs == nil {
+		prefs, _ = OpenPreferences(o.DataDir)
+	}
+	backupDir := o.BackupDir
+	if backupDir == "" {
+		backupDir = filepath.Join(o.DataDir, "backups")
+	}
+	updateURL := o.UpdateURL
+	if updateURL == "" {
+		updateURL = config.Get("DESKTOP_UPDATE_URL")
+	}
+	var updater *Updater
+	if updateURL != "" {
+		updater = &Updater{CurrentVersion: o.Version, ManifestURL: updateURL}
+	}
+
 	tracker := newTracker(o.IdleExit, cancel, keepAliveFn)
 	activeMu.Lock()
 	activeQuit = cancel
 	activeTracker = tracker
 	activeURL = base
+	activeLAN = lanBridge
+	activePrefs = prefs
 	activeMu.Unlock()
 	defer func() {
 		activeMu.Lock()
 		activeQuit = nil
 		activeTracker = nil
 		activeURL = ""
+		activeLAN = nil
+		activePrefs = nil
 		activeMu.Unlock()
 	}()
 
 	if o.Register != nil {
 		o.Register("/_bb/desktop/alive", tracker)
+		RegisterManagementRoutes(o.Register, ManagementOptions{
+			LAN:       lanBridge,
+			Prefs:     prefs,
+			Updater:   updater,
+			BackupDir: backupDir,
+			OnBackup:  o.OnBackup,
+			OnRestore: o.OnRestore,
+		})
+	}
+	if lanBridge != nil {
+		_, _ = fmt.Fprintf(logSink, "LAN access: %s  (OTP: %s)\n", lanBridge.BaseURL(), lanBridge.Code())
 	}
 	errc := make(chan error, 1)
 	go func() { errc <- o.Serve(ctx, ln) }()

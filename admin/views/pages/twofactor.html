@@ -1,0 +1,59 @@
+<section class="mx-auto max-w-xl space-y-6">
+  <div>
+    <a href="{{ .Prefix }}" class="text-xs font-medium text-muted-foreground transition hover:text-foreground">← {{ .AdminName }}</a>
+    <h1 class="mt-1.5 text-2xl font-bold tracking-tight">Autenticación en dos pasos (2FA)</h1>
+    <p class="mt-1 text-sm text-muted-foreground">Protegé el panel administrativo con Google Authenticator (TOTP RFC 6238).</p>
+  </div>
+
+  {{ if .EnforceNote }}
+    <x-alert tone="warning" title="2FA requerido para administrar">
+      El panel tiene 2FA obligatorio activado. Escaneá el código QR y verificá tu primer código para continuar.
+    </x-alert>
+  {{ end }}
+
+  {{ if .JustEnabled }}
+    <x-alert tone="success" title="2FA activado correctamente">
+      Guardá estos 8 códigos de recuperación en un lugar seguro. Se muestran una sola vez.
+    </x-alert>
+    <x-card title="Códigos de recuperación (8)" description="Usá cualquiera de estos códigos si perdés acceso a Google Authenticator.">
+      <div id="admin-recovery-codes" class="grid grid-cols-2 gap-2 font-mono text-sm">
+        <x-map :items=".RecoveryCodes" as="rc">
+          <div class="rounded-lg border border-border bg-muted/50 px-3 py-2 text-center font-semibold tracking-wider">{{ $rc }}</div>
+        </x-map>
+      </div>
+      <x-slot name="footer">
+        <x-button type="button" variant="outline" size="sm" :attrs='safeAttr "data-copy=\"#admin-recovery-codes\""'>Copiar códigos</x-button>
+        <x-button href="{{ .Prefix }}" size="sm" class="ml-auto">Ir al panel</x-button>
+      </x-slot>
+    </x-card>
+  {{ end }}
+
+  {{ if .Enabled }}
+    <x-card title="Google Authenticator activo" description="Tu sesión administrativa está protegida con verificación en dos pasos.">
+      <div class="mb-4">
+        <x-badge tone="success" dot>Protegido con 2FA</x-badge>
+      </div>
+      <x-form :action='print .Prefix "/2fa/disable"' native class="space-y-4">
+        <x-otp-input name="code" label="Ingresá un código actual para desactivar 2FA" :error='.Err "code"' required />
+        <x-button type="submit" variant="destructive">Desactivar 2FA</x-button>
+      </x-form>
+    </x-card>
+  {{ else }}
+    <x-card title="Configurar Google Authenticator" description="Escaneá el código QR con Google Authenticator, Authy o 1Password.">
+      <div class="space-y-5">
+        <div class="flex justify-center rounded-xl border border-border bg-white p-4">
+          {{ .QRSVG }}
+        </div>
+        <div class="rounded-lg border border-border bg-muted/40 p-3 text-center">
+          <p class="text-xs text-muted-foreground">Clave manual (Base32)</p>
+          <p id="admin-totp-secret" class="mt-1 select-all font-mono text-sm font-bold tracking-widest">{{ .Secret }}</p>
+          <button type="button" data-copy="#admin-totp-secret" class="mt-2 text-xs font-medium text-muted-foreground underline underline-offset-4 hover:text-foreground cursor-pointer">Copiar clave</button>
+        </div>
+        <x-form :action='print .Prefix "/2fa/enable"' native class="space-y-4">
+          <x-otp-input name="code" label="Código de 6 dígitos" :error='.Err "code"' required autofocus />
+          <x-button type="submit" block>Verificar y activar 2FA</x-button>
+        </x-form>
+      </div>
+    </x-card>
+  {{ end }}
+</section>

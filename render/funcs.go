@@ -165,9 +165,14 @@ func (e *Engine) tailwind() template.HTML {
 		}
 	}
 	// Browser runtime (development / no build step). Class-based dark mode
-	// so the theme toggle works.
+	// plus shadcn/ui semantic design tokens so play mode matches compiled CSS.
 	return template.HTML(`<script src="` + FrameworkAsset("tailwind.js") + `"></script>` +
-		`<style type="text/tailwindcss">@custom-variant dark (&:where(.dark, .dark *));</style>`)
+		`<style type="text/tailwindcss">` +
+		`@custom-variant dark (&:where(.dark, .dark *));` +
+		`:root{--background:#ffffff;--foreground:#09090b;--card:#ffffff;--card-foreground:#09090b;--popover:#ffffff;--popover-foreground:#09090b;--primary:#18181b;--primary-foreground:#fafafa;--secondary:#f4f4f5;--secondary-foreground:#18181b;--muted:#f4f4f5;--muted-foreground:#71717a;--accent:#f4f4f5;--accent-foreground:#18181b;--destructive:#dc2626;--destructive-foreground:#fafafa;--border:#e4e4e7;--input:#e4e4e7;--ring:#18181b;--radius:0.625rem}` +
+		`.dark{--background:#09090b;--foreground:#fafafa;--card:#0c0c0f;--card-foreground:#fafafa;--popover:#0c0c0f;--popover-foreground:#fafafa;--primary:#fafafa;--primary-foreground:#18181b;--secondary:#27272a;--secondary-foreground:#fafafa;--muted:#27272a;--muted-foreground:#a1a1aa;--accent:#27272a;--accent-foreground:#fafafa;--destructive:#ef4444;--destructive-foreground:#fafafa;--border:#27272a;--input:#27272a;--ring:#d4d4d8}` +
+		`@theme inline{--color-background:var(--background);--color-foreground:var(--foreground);--color-card:var(--card);--color-card-foreground:var(--card-foreground);--color-popover:var(--popover);--color-popover-foreground:var(--popover-foreground);--color-primary:var(--primary);--color-primary-foreground:var(--primary-foreground);--color-secondary:var(--secondary);--color-secondary-foreground:var(--secondary-foreground);--color-muted:var(--muted);--color-muted-foreground:var(--muted-foreground);--color-accent:var(--accent);--color-accent-foreground:var(--accent-foreground);--color-destructive:var(--destructive);--color-destructive-foreground:var(--destructive-foreground);--color-border:var(--border);--color-input:var(--input);--color-ring:var(--ring)}` +
+		`</style>`)
 }
 
 // FrameworkAssetVersion is set by the app to the content hash of the

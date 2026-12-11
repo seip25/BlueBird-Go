@@ -1,12 +1,12 @@
-<section class="min-h-[75vh] flex items-center justify-center px-4 py-16">
-  <div class="text-center max-w-xl w-full">
-    <p class="text-7xl font-black tracking-tight text-blue-600 dark:text-blue-400">{{ .Error.Status }}</p>
-    <h1 class="mt-4 text-2xl font-bold">{{ .Error.Title }}</h1>
-    {{ with .Error.Message }}<p class="mt-2 text-slate-500 dark:text-slate-400">{{ . }}</p>{{ end }}
-    {{ with .Error.Detail }}<pre class="mt-6 max-h-96 overflow-auto rounded-xl border border-red-200 bg-red-50 p-4 text-left text-xs text-red-800 dark:border-red-900 dark:bg-red-950/40 dark:text-red-200">{{ . }}</pre>{{ end }}
-    <div class="mt-8 flex justify-center gap-3">
-      <a href="/" class="inline-flex items-center rounded-xl bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-700">{{ $.T "bluebird.home" }}</a>
-      <button type="button" onclick="history.back()" class="inline-flex items-center rounded-xl border border-slate-300 px-5 py-2.5 text-sm font-semibold hover:bg-slate-100 dark:border-slate-700 dark:hover:bg-slate-800">{{ $.T "bluebird.back" }}</button>
+<section class="flex min-h-[78vh] items-center justify-center px-4 py-16">
+  <div class="w-full max-w-xl rounded-xl border border-border bg-card p-8 text-center text-card-foreground shadow-xs">
+    <p class="font-mono text-6xl font-black tracking-tight text-foreground">{{ .Error.Status }}</p>
+    <h1 class="mt-3 text-xl font-bold tracking-tight">{{ .Error.Title }}</h1>
+    {{ with .Error.Message }}<p class="mt-2 text-sm text-muted-foreground">{{ . }}</p>{{ end }}
+    {{ with .Error.Detail }}<pre class="mt-6 max-h-96 overflow-auto rounded-lg border border-destructive/30 bg-destructive/5 p-4 text-left font-mono text-xs text-destructive">{{ . }}</pre>{{ end }}
+    <div class="mt-6 flex flex-wrap justify-center gap-2.5">
+      <a href="/" class="inline-flex h-9 items-center justify-center rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground shadow-xs transition hover:bg-primary/90">{{ $.T "bluebird.home" }}</a>
+      <button type="button" onclick="history.back()" class="inline-flex h-9 items-center justify-center rounded-lg border border-input bg-background px-4 text-sm font-medium text-foreground shadow-xs transition hover:bg-accent hover:text-accent-foreground cursor-pointer">{{ $.T "bluebird.back" }}</button>
     </div>
   </div>
 </section>

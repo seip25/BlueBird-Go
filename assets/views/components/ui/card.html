@@ -3,19 +3,19 @@
   <x-stat label="Ventas" value="$12.400" delta="+8%" trend="up" />
 */}}
 {{ define "ui/card" }}
-<div class="rounded-2xl border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900 {{ .class }}">
-  {{ if or .title .description }}<div class="border-b border-slate-100 px-5 py-4 dark:border-slate-800">
-    {{ with .title }}<h3 class="font-semibold">{{ . }}</h3>{{ end }}
-    {{ with .description }}<p class="mt-0.5 text-sm text-slate-500">{{ . }}</p>{{ end }}
+<div class="rounded-xl border border-border bg-card text-card-foreground shadow-xs {{ .class }}">
+  {{ if or .title .description }}<div class="flex flex-col space-y-1 border-b border-border px-6 py-4">
+    {{ with .title }}<h3 class="text-base font-semibold leading-none tracking-tight">{{ . }}</h3>{{ end }}
+    {{ with .description }}<p class="text-sm text-muted-foreground">{{ . }}</p>{{ end }}
   </div>{{ end }}
-  <div class="p-5">{{ or .slot .body }}</div>
-  {{ with .footer }}<div class="border-t border-slate-100 px-5 py-3 dark:border-slate-800">{{ . }}</div>{{ end }}
+  <div class="p-6">{{ or .slot .body }}</div>
+  {{ with .footer }}<div class="flex items-center border-t border-border px-6 py-3.5">{{ . }}</div>{{ end }}
 </div>
 {{ end }}
 {{ define "ui/stat" }}
-<div class="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm dark:border-slate-800 dark:bg-slate-900 {{ .class }}">
-  <p class="text-sm font-medium text-slate-500">{{ .label }}</p>
-  <p class="mt-2 text-3xl font-bold tracking-tight">{{ .value }}</p>
-  {{ with .delta }}<p class="mt-1 text-xs font-semibold {{ if eq (print $.trend) "down" }}text-red-600{{ else }}text-emerald-600{{ end }}">{{ if eq (print $.trend) "down" }}▼{{ else }}▲{{ end }} {{ . }}</p>{{ end }}
+<div class="rounded-xl border border-border bg-card p-6 text-card-foreground shadow-xs transition-colors {{ .class }}">
+  <p class="text-sm font-medium text-muted-foreground">{{ .label }}</p>
+  <p class="mt-2 text-3xl font-bold tracking-tight tabular-nums">{{ .value }}</p>
+  {{ with .delta }}<p class="mt-1.5 text-xs font-medium {{ if eq (print $.trend) "down" }}text-destructive{{ else }}text-emerald-600 dark:text-emerald-400{{ end }}">{{ if eq (print $.trend) "down" }}▼{{ else }}▲{{ end }} {{ . }}</p>{{ end }}
 </div>
 {{ end }}

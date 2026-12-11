@@ -1,0 +1,11 @@
+{
+  "name": "bluebird-go-preview",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node scripts/preview.mjs",
+    "build": "node --check scripts/preview.mjs",
+    "lint": "node --check scripts/preview.mjs",
+    "start": "node scripts/preview.mjs"
+  }
+}

@@ -1,17 +1,19 @@
 <section class="mx-auto max-w-6xl space-y-6">
   <div class="flex flex-wrap items-center justify-between gap-3">
     <div>
-      <a href="{{ .Prefix }}" class="text-xs text-slate-500 hover:underline">← {{ .AdminName }}</a>
-      <h1 class="mt-1 text-3xl font-black tracking-tight">{{ .Resource.Title }}</h1>
+      <a href="{{ .Prefix }}" class="text-xs font-medium text-muted-foreground transition hover:text-foreground">← {{ .AdminName }}</a>
+      <h1 class="mt-1 text-2xl font-bold tracking-tight">{{ .Resource.Title }}</h1>
     </div>
     {{ if not .ReadOnly }}
-      <x-button href="{{ .Prefix }}/{{ .Resource.Slug }}/new">+ Nuevo</x-button>
+      <x-button href="{{ .Prefix }}/{{ .Resource.Slug }}/new" size="sm">+ Nuevo {{ .Resource.Meta.Name }}</x-button>
     {{ end }}
   </div>
 
-  {{ if .ReadOnly }}
-    <x-datatable :columns=".Resource.Columns" :id='print "admin-dt-" .Resource.Slug' url="{{ .Prefix }}/{{ .Resource.Slug }}/rows" dataKey="data" :rowsPerPage="15" />
-  {{ else }}
-    <x-datatable :columns=".Resource.Columns" :id='print "admin-dt-" .Resource.Slug' url="{{ .Prefix }}/{{ .Resource.Slug }}/rows" dataKey="data" editUrl="{{ .Prefix }}/{{ .Resource.Slug }}/{id}/edit" deleteUrl="{{ .Prefix }}/{{ .Resource.Slug }}/{id}" :rowsPerPage="15" />
-  {{ end }}
+  <div class="rounded-xl border border-border bg-card p-4 shadow-xs">
+    {{ if .ReadOnly }}
+      <x-datatable :columns=".Resource.Columns" :id='print "admin-dt-" .Resource.Slug' url="{{ .Prefix }}/{{ .Resource.Slug }}/rows" dataKey="data" :rowsPerPage="15" />
+    {{ else }}
+      <x-datatable :columns=".Resource.Columns" :id='print "admin-dt-" .Resource.Slug' url="{{ .Prefix }}/{{ .Resource.Slug }}/rows" dataKey="data" editUrl="{{ .Prefix }}/{{ .Resource.Slug }}/{id}/edit" deleteUrl="{{ .Prefix }}/{{ .Resource.Slug }}/{id}" :rowsPerPage="15" />
+    {{ end }}
+  </div>
 </section>

@@ -245,14 +245,20 @@ func cmdBuild(args []string) error {
 	name := projectName()
 	targets := []string{runtime.GOOS + "/" + runtime.GOARCH}
 	out := "dist"
-	desktop, noCSS := false, false
+	desktopBuild, noCSS, installer := false, false, false
+	version := "1.0.0"
 	goos, goarch := "", ""
 	for i := 0; i < len(args); i++ {
 		switch args[i] {
 		case "--all":
 			targets = []string{"linux/amd64", "linux/arm64", "windows/amd64", "darwin/arm64", "darwin/amd64"}
 		case "--desktop":
-			desktop = true
+			desktopBuild = true
+		case "--installer":
+			installer = true
+		case "--version":
+			i++
+			version = argAt(args, i)
 		case "--no-css":
 			noCSS = true
 		case "--os":
@@ -287,14 +293,14 @@ func cmdBuild(args []string) error {
 	for _, t := range targets {
 		osName, arch, _ := strings.Cut(t, "/")
 		file := filepath.Join(out, fmt.Sprintf("%s-%s-%s", name, osName, arch))
-		if desktop {
+		if desktopBuild {
 			file = filepath.Join(out, fmt.Sprintf("%s-desktop-%s-%s", name, osName, arch))
 		}
 		if osName == "windows" {
 			file += ".exe"
 		}
 		ldflags := "-s -w"
-		if desktop {
+		if desktopBuild {
 			ldflags += " -X github.com/seip25/bluebird-go.DefaultCommand=desktop"
 			if osName == "windows" {
 				ldflags += " -H windowsgui"
@@ -308,6 +314,24 @@ func cmdBuild(args []string) error {
 		}
 		if st, err := os.Stat(file); err == nil {
 			fmt.Printf("✓ %s (%.1f MB)\n", file, float64(st.Size())/(1<<20))
+		}
+		if desktopBuild && installer {
+			res, err := buildDesktopInstaller(installerSpec{
+				Name:    name,
+				Version: version,
+				GOOS:    osName,
+				GOARCH:  arch,
+				BinPath: file,
+				OutDir:  out,
+			})
+			if err != nil {
+				return fmt.Errorf("installer %s: %w", t, err)
+			}
+			if res.PackagePath != "" {
+				fmt.Printf("✓ installer: %s\n", res.PackagePath)
+			} else {
+				fmt.Printf("✓ installer staged in %s (%s)\n", res.StagedPath, res.Note)
+			}
 		}
 	}
 	return nil

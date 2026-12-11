@@ -9,25 +9,59 @@
   </style>
   {{ block "head" . }}{{ end }}
 </head>
-<body data-layout="{{ .Layout }}" class="min-h-screen bg-slate-50 text-slate-900 antialiased dark:bg-slate-950 dark:text-slate-100">
+<body data-layout="{{ .Layout }}" class="min-h-screen bg-background text-foreground antialiased">
   <div class="flex min-h-screen flex-col md:flex-row">
-    <aside class="w-full border-b border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900 md:w-64 md:border-b-0 md:border-r">
-      <div class="flex items-center justify-between gap-2 pb-4 border-b border-slate-100 dark:border-slate-800">
-        <a href="{{ .Prefix }}" class="text-lg font-black tracking-tight">🛡️ {{ .AdminName }}</a>
+    <aside class="flex w-full flex-col border-b border-border bg-card md:w-64 md:border-b-0 md:border-r">
+      <div class="flex h-14 items-center justify-between gap-2 border-b border-border px-4">
+        <a href="{{ .Prefix }}" class="flex items-center gap-2 text-sm font-semibold tracking-tight">
+          <span class="inline-flex h-7 w-7 items-center justify-center rounded-md bg-primary text-xs font-bold text-primary-foreground">BB</span>
+          <span>{{ .AdminName }}</span>
+        </a>
         <x-theme-toggle />
       </div>
-      <nav class="mt-4 space-y-1">
-        <a href="{{ .Prefix }}" class="block rounded-xl px-3 py-2 text-sm font-medium hover:bg-slate-100 dark:hover:bg-slate-800 {{ .ActiveClass .Prefix "bg-blue-50 text-blue-700 dark:bg-blue-950/50 dark:text-blue-300" }}">Resumen</a>
+
+      <div class="p-3">
+        <button type="button" onclick="window.dispatchEvent(new KeyboardEvent('keydown',{key:'k',ctrlKey:true,metaKey:true}))" class="flex h-9 w-full items-center justify-between rounded-lg border border-input bg-background px-3 text-xs text-muted-foreground transition hover:bg-accent hover:text-accent-foreground cursor-pointer">
+          <span>Buscar…</span>
+          <kbd class="rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[10px]">Ctrl K</kbd>
+        </button>
+      </div>
+
+      <nav class="flex-1 space-y-1 px-3 pb-4" aria-label="Administración">
+        <p class="px-2.5 pb-1 pt-2 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">General</p>
+        <a href="{{ .Prefix }}" data-command="Admin: Resumen" class="flex items-center justify-between rounded-lg px-2.5 py-2 text-sm font-medium transition hover:bg-accent hover:text-accent-foreground {{ .ActiveClass .Prefix "bg-accent text-accent-foreground" }}">
+          <span>Resumen</span>
+        </a>
+        <a href="{{ .Prefix }}/2fa" data-command="Admin: Seguridad 2FA" class="flex items-center justify-between rounded-lg px-2.5 py-2 text-sm font-medium transition hover:bg-accent hover:text-accent-foreground {{ .ActiveClass (print .Prefix "/2fa*") "bg-accent text-accent-foreground" }}">
+          <span>Seguridad 2FA</span>
+          {{ if .Admin2FAEnabled }}
+            <x-badge tone="success" dot>Activo</x-badge>
+          {{ else }}
+            <x-badge tone="warning">Pendiente</x-badge>
+          {{ end }}
+        </a>
+
+        <p class="px-2.5 pb-1 pt-4 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">Recursos</p>
         <x-map :items=".Resources" as="res">
-          <a href="{{ $.Prefix }}/{{ $res.Slug }}" class="block rounded-xl px-3 py-2 text-sm font-medium hover:bg-slate-100 dark:hover:bg-slate-800">{{ $res.Title }}</a>
+          <a href="{{ $.Prefix }}/{{ $res.Slug }}" data-command="Admin: {{ $res.Title }}" class="block rounded-lg px-2.5 py-2 text-sm font-medium text-foreground/85 transition hover:bg-accent hover:text-accent-foreground">{{ $res.Title }}</a>
         </x-map>
       </nav>
-      <div class="mt-6 border-t border-slate-100 pt-4 dark:border-slate-800">
-        <a href="/" class="block rounded-xl px-3 py-2 text-xs font-medium text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800">← Volver al sitio</a>
+
+      <div class="border-t border-border p-3 space-y-2">
+        {{ if .User }}
+          <div class="flex items-center gap-2.5 px-2 py-1">
+            <x-avatar :name=".User.Name" />
+            <div class="min-w-0 flex-1">
+              <p class="truncate text-xs font-semibold">{{ .User.Name }}</p>
+              <p class="truncate text-[11px] text-muted-foreground">{{ .User.Email }}</p>
+            </div>
+          </div>
+        {{ end }}
+        <a href="/" class="block rounded-lg px-2.5 py-1.5 text-xs font-medium text-muted-foreground transition hover:bg-accent hover:text-accent-foreground">← Volver al sitio</a>
       </div>
     </aside>
 
-    <main data-bb-outlet class="flex-1 p-6 md:p-10">
+    <main data-bb-outlet class="flex-1 bg-muted/20 p-6 md:p-10">
       <x-map :items=".Flashes" as="fl">
         <x-toast :type="$fl.Type" :title="$fl.Title" :description="$fl.Message" />
       </x-map>

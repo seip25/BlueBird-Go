@@ -90,6 +90,7 @@ type App struct {
 	handler    http.Handler
 	once       sync.Once
 	devReload  *render.DevReload
+	debugPanel *debugCollector
 	opts       options
 	csrfMu     sync.RWMutex
 	csrfExempt []string
@@ -258,6 +259,7 @@ func New(opts ...Option) *App {
 		return map[string]any{
 			"User":      auth.Current(r),
 			"CSRFToken": csrf.Token(r),
+			"CSPNonce":  middleware.CSPNonce(r.Context()),
 			"Lang":      i18n.FromContext(r.Context()),
 			"Flashes":   FlashesFromContext(r.Context()),
 			"AppName":   config.Get("APP_TITLE", config.AppName()),
@@ -274,6 +276,9 @@ func New(opts ...Option) *App {
 		}
 	}
 
+	if a.Debug {
+		a.debugPanel = newDebugCollector(100)
+	}
 	if !o.noDefaults {
 		csrfOpts := o.csrf
 		userSkip := csrfOpts.Skip
@@ -284,7 +289,11 @@ func New(opts ...Option) *App {
 			}
 			return a.isCSRFExemptPath(r.URL.Path)
 		}
-		a.Use(middleware.RequestID, a.metricsMiddleware, middleware.Logger(a.Logger), middleware.Secure())
+		a.Use(middleware.RequestID, a.metricsMiddleware)
+		if a.debugPanel != nil {
+			a.Use(a.debugPanel.middleware)
+		}
+		a.Use(middleware.Logger(a.Logger), middleware.Secure())
 		if config.Bool("GZIP", true) {
 			a.Use(middleware.Gzip)
 		}
@@ -365,6 +374,10 @@ func (a *App) registerInternal() {
 			}
 		}
 		a.mux.Handle("GET /_bb/dev-reload", a.devReload)
+		if a.debugPanel != nil {
+			a.mux.HandleFunc("GET /_bb/debug", a.debugPanel.pageHandler)
+			a.mux.HandleFunc("GET /_bb/debug/api", a.debugPanel.apiHandler)
+		}
 	}
 	a.mux.HandleFunc("/", a.fallback)
 }
@@ -394,9 +407,33 @@ func (a *App) fallback(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// Check if another HTTP method matches this exact path -> 405 Method Not Allowed.
+	if allowed := a.allowedMethodsFor(r); len(allowed) > 0 {
+		w.Header().Set("Allow", strings.Join(allowed, ", "))
+		tw := &trackWriter{ResponseWriter: w}
+		c := &Ctx{W: tw, R: r, App: a, tw: tw}
+		a.handleError(c, MethodNotAllowed())
+		return
+	}
 	tw := &trackWriter{ResponseWriter: w}
 	c := &Ctx{W: tw, R: r, App: a, tw: tw}
 	a.handleError(c, NotFound())
+}
+
+func (a *App) allowedMethodsFor(r *http.Request) []string {
+	methods := []string{http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodOptions}
+	var allowed []string
+	for _, m := range methods {
+		if m == r.Method {
+			continue
+		}
+		probe := r.Clone(r.Context())
+		probe.Method = m
+		if _, pattern := a.mux.Handler(probe); pattern != "" && pattern != "/" {
+			allowed = append(allowed, m)
+		}
+	}
+	return allowed
 }
 
 func (a *App) adapt(h HandlerFunc) http.Handler {
