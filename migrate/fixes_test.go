@@ -2,8 +2,12 @@ package migrate
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"testing/fstest"
 
 	"github.com/seip25/bluebird-go/db"
 	"github.com/seip25/bluebird-go/model"
@@ -55,5 +59,34 @@ func TestSplitStatementsDollarQuotes(t *testing.T) {
 	src := "CREATE FUNCTION f() RETURNS trigger AS $body$\nBEGIN\n  a := 1; RETURN NEW;\nEND;\n$body$ LANGUAGE plpgsql;\nSELECT '$$;', $1; SELECT 2;"
 	if got := SplitStatements(src); len(got) != 3 {
 		t.Fatalf("%d statements: %q", len(got), got)
+	}
+}
+
+// Two servers that start at the same time with the same SQLite file.
+func TestSimultaneousMigrations(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "a.db")
+	fsys := fstest.MapFS{}
+	for i := range 8 {
+		fsys[fmt.Sprintf("database/migrations/%03d_t.sql", i)] = &fstest.MapFile{Data: []byte(fmt.Sprintf("-- up\nCREATE TABLE t%d (id INTEGER PRIMARY KEY);\nINSERT INTO t%d VALUES (1);\n-- down\nDROP TABLE t%d;\n", i, i, i))}
+	}
+	var wg sync.WaitGroup
+	var applied atomic.Int32
+	for range 4 {
+		d, err := db.Open(db.Config{Type: db.SQLite, File: file})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer d.Close()
+		wg.Go(func() {
+			names, err := New(d, fsys).Up(context.Background())
+			if err != nil {
+				t.Error(err)
+			}
+			applied.Add(int32(len(names)))
+		})
+	}
+	wg.Wait()
+	if applied.Load() != 8 {
+		t.Errorf("%d migrations applied, want 8", applied.Load())
 	}
 }

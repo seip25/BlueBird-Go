@@ -171,7 +171,7 @@ function bbText(key) {
   let shownPath = location.pathname + location.search;
 
   const Bluebird = {
-    version: "0.2.0",
+    version: "0.1.0",
     messages: BB_MESSAGES,
 
     emit(event, data) {

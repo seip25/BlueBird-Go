@@ -363,6 +363,7 @@ return bluebird.BadRequest("Falta el id")          // 400
 return bluebird.NewError(402, "Pago requerido")
 return bluebird.Wrap(500, err, "No se pudo guardar") // se loguea err, se muestra el mensaje
 return err // validate.Errors → 422 · model.ErrNotFound → 404 · upload.ErrTooLarge → 413 · otro → 500
+           // valor repetido o registro relacionado → 409 · valor que la base rechaza → 400
 ```
 
 | Cliente | Respuesta |
@@ -989,7 +990,8 @@ migrate.RegisterSeed("001_admin", func(ctx context.Context) error {
 ```
 
 Historial en `_bluebird_migrations` y `_bluebird_seeds`. Los archivos van embebidos en el binario.
-Con `AUTO_MIGRATE=true` (y siempre en escritorio) se aplican al arrancar.
+Con `AUTO_MIGRATE=true` (y siempre en escritorio) se aplican al arrancar. Si varios servidores
+arrancan a la vez, uno migra y los demás esperan.
 
 ---
 
@@ -1052,6 +1054,8 @@ token CSRF. `auth.SignJWT(claims)` / `auth.ParseJWT(token)` para claims propios;
 en la tabla `_bluebird_revoked_sessions` (con copia en memoria) y sobreviven reinicios.
 `auth.RevokeUser(id)` cierra **todas** las sesiones y JWT de un usuario (cambio de contraseña, cuenta
 desactivada). `AUTH_REVOCATION=memory` o `auth.SetStore(miStore)` (por ejemplo Redis) para cambiarlo.
+
+Con varios procesos sobre la misma base, los demás se enteran de un cierre de sesión en unos 10 segundos.
 
 Los WebSocket y los SSE abiertos se cierran cuando termina la sesión (código 4401 en WebSocket). El panel
 admin cierra las sesiones de una cuenta al cambiarle el rol, el email, la contraseña o desactivarla.

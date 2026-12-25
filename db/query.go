@@ -402,6 +402,22 @@ func IsForeignKeyViolation(err error) bool {
 	return err != nil && strings.Contains(strings.ToLower(err.Error()), "foreign key constraint")
 }
 
+// IsInvalidValue reports whether the database refused a value: a text that is
+// too long or is not valid UTF-8, a number out of range, or a text where a
+// number or a date goes. SQLite accepts them all.
+func IsInvalidValue(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := err.Error()
+	for _, code := range []string{"22001", "22003", "22007", "22008", "22021", "22P02", "22P05"} {
+		if strings.Contains(s, "SQLSTATE "+code) || strings.Contains(s, "("+code+")") { // pgx, MySQL
+			return true
+		}
+	}
+	return strings.Contains(s, "Error 1366")
+}
+
 // ─── Pagination ──────────────────────────────────────────────────────────────
 
 // Page is a page of results.

@@ -85,6 +85,9 @@ func (a *App) defaultErrorHandler(c *Ctx, err error) {
 	case db.IsForeignKeyViolation(err):
 		code, message = http.StatusConflict, i18n.T(c.Lang(), "bluebird.related")
 		a.Logger.Warn("foreign key violation", "error", err, "method", c.R.Method, "path", c.R.URL.Path)
+	case db.IsInvalidValue(err):
+		code = http.StatusBadRequest
+		a.Logger.Warn("value refused by the database", "error", err, "method", c.R.Method, "path", c.R.URL.Path)
 	case errors.As(err, &mbe), errors.Is(err, upload.ErrTooLarge):
 		code = http.StatusRequestEntityTooLarge
 		message = err.Error()

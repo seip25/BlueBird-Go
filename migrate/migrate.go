@@ -16,14 +16,18 @@ package migrate
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -246,7 +250,15 @@ func (m *Migrator) Pending(ctx context.Context) ([]Migration, error) {
 }
 
 // Up applies every pending migration in a new batch. Returns their names.
+//
+// Several servers can start at the same time: one migrates and the others wait
+// for it, and then find nothing pending.
 func (m *Migrator) Up(ctx context.Context) ([]string, error) {
+	unlock, err := m.lock(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	pending, err := m.Pending(ctx)
 	if err != nil {
 		return nil, err
@@ -266,7 +278,16 @@ func (m *Migrator) Up(ctx context.Context) ([]string, error) {
 	batch++
 	var names []string
 	for _, mig := range pending {
+		skipped := false
 		err := m.DB.Tx(ctx, func(ctx context.Context) error {
+			// SQLite has no lock between processes other than this transaction.
+			var n int64
+			if err := m.DB.Value(ctx, &n, "SELECT COUNT(*) FROM "+m.DB.Quote(m.Table)+" WHERE name = ?", mig.Name); err != nil {
+				return err
+			}
+			if skipped = n > 0; skipped {
+				return nil
+			}
 			if mig.goUp != nil {
 				if err := mig.goUp(ctx); err != nil {
 					return err
@@ -281,10 +302,60 @@ func (m *Migrator) Up(ctx context.Context) ([]string, error) {
 		if err != nil {
 			return names, fmt.Errorf("migrate: %s: %w", mig.Name, err)
 		}
+		if skipped {
+			continue
+		}
 		m.logf("  ✓ %s", mig.Name)
 		names = append(names, mig.Name)
 	}
 	return names, nil
+}
+
+// lockWait is how long a server waits for another one that is migrating.
+const lockWait = 10 * time.Minute
+
+// lock takes a lock of the database server that belongs to one connection: it
+// is released even if the process dies.
+func (m *Migrator) lock(ctx context.Context) (unlock func(), err error) {
+	dialect := m.DB.Dialect()
+	pool := m.DB.Writer()
+	if dialect != db.Postgres && dialect != db.MySQL || pool.Stats().MaxOpenConnections == 1 {
+		return func() {}, nil // with a single connection the lock would block the migrations
+	}
+	conn, err := pool.Conn(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("migrate: lock: %w", err)
+	}
+	// Per table of migrations; MySQL locks are of the whole server, so also per database.
+	h := fnv.New32a()
+	_, _ = h.Write([]byte("bluebird:" + m.Table))
+	key := int64(h.Sum32())
+	wctx, cancel := context.WithTimeout(ctx, lockWait)
+	defer cancel()
+	release := "SELECT pg_advisory_unlock(" + strconv.FormatInt(key, 10) + ")"
+	if dialect == db.Postgres {
+		_, err = conn.ExecContext(wctx, "SELECT pg_advisory_lock("+strconv.FormatInt(key, 10)+")")
+	} else {
+		name := "CONCAT('bb', " + strconv.FormatInt(key, 10) + ", MD5(DATABASE()))"
+		release = "SELECT RELEASE_LOCK(" + name + ")"
+		var got sql.NullInt64
+		err = conn.QueryRowContext(wctx, "SELECT GET_LOCK("+name+", "+strconv.Itoa(int(lockWait.Seconds()))+")").Scan(&got)
+		if err == nil && got.Int64 != 1 {
+			err = errors.New("another process is still migrating")
+		}
+	}
+	if err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("migrate: lock: %w", err)
+	}
+	return func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if _, err := conn.ExecContext(ctx, release); err != nil {
+			_ = conn.Raw(func(any) error { return driver.ErrBadConn }) // closing it frees the lock
+		}
+		_ = conn.Close()
+	}, nil
 }
 
 func (m *Migrator) preMigrateBackup(ctx context.Context) error {

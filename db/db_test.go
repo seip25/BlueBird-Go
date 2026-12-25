@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -64,5 +65,23 @@ func TestBackupToWALAtomic(t *testing.T) {
 	}
 	if count != 2 {
 		t.Fatalf("backup row count = %d, want 2", count)
+	}
+}
+
+func TestClassifiesDriverErrors(t *testing.T) {
+	for msg, want := range map[string][2]bool{ // invalid value, foreign key
+		`ERROR: value too long for type character varying(100) (SQLSTATE 22001)`:                   {true, false},
+		`ERROR: invalid byte sequence for encoding "UTF8": 0x00 (SQLSTATE 22021)`:                  {true, false},
+		`Error 1406 (22001): Data too long for column 'name' at row 1`:                             {true, false},
+		`Error 1366 (22007): Incorrect string value: '\xFF' for column`:                            {true, false},
+		`ERROR: division by zero (SQLSTATE 22012)`:                                                 {false, false},
+		`ERROR: insert on table "a" violates foreign key constraint "b" (SQLSTATE 23503)`:          {false, true},
+		`Error 1452 (23000): Cannot add or update a child row: a foreign key constraint fails (…)`: {false, true},
+		`constraint failed: FOREIGN KEY constraint failed (787)`:                                   {false, true},
+	} {
+		err := errors.New(msg)
+		if got := [2]bool{IsInvalidValue(err), IsForeignKeyViolation(err)}; got != want {
+			t.Errorf("%s: %v", msg, got)
+		}
 	}
 }
