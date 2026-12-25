@@ -454,7 +454,7 @@ El layout mínimo (el del framework) es:
 `tailwind` · `json` (seguro dentro de `<script>`) · `jsonAttr` · `safe` · `safeURL` · `safeAttr` ·
 `safeJS` · `dict "k" v …` · `list a b` · `add` `sub` `mul` `div` `mod` · `seq 5` · `upper` `lower`
 `title` `trim` `replace` `split` `join` `truncate 80 .Text` `nl2br` `initials` · `contains`
-`hasPrefix` `hasSuffix` · `default "—" .x` · `date "02/01/2006 15:04" .CreatedAt` (en
+`hasPrefix` `hasSuffix` · `default "—" .x` · `deref .Nota` (valor de un puntero, `""` si es nil) · `date "02/01/2006 15:04" .CreatedAt` (en
 `APP_TIMEZONE`) · `formatNum .n` (`1.234` / `1.234,56`, decimales opcionales `formatNum .n 2`) ·
 `formatMoney .total` (`$1.234,56`, respeta `APP_CURRENCY` y `NUMBER_FORMAT`) ·
 `int` `int64` `float` · `numEq` `numNe` `numLt` `numLe` `numGt` `numGe` (comparación segura entre
@@ -716,6 +716,8 @@ func Register(c *bluebird.Ctx) error {
   (id, timestamps de `model.Base`, `role`…) **se ponen en cero siempre**, aunque vengan en el body.
   Convierte strings de formularios a `bool`, números y fechas (también cuando llegan como JSON
   desde bluebird.js). Nombre del campo: tag `json`, luego `form`, luego snake_case.
+  Los textos llegan tal como se escribieron: usá `validate:"trim"` para quitar espacios (una
+  contraseña puede empezar o terminar con uno). Las fechas sin zona se leen en `APP_TIMEZONE`.
 - **Payloads dinámicos y webhooks:** `c.BindMap(&m)` (o `c.Decode(&m)` / `c.Bind(&m)` con
   `map[string]any` o `map[string]string`) acepta objetos JSON, formularios (omitirá `_csrf`) o query
   params sin declarar un struct. `c.RawBody()` lee y cachea el cuerpo crudo respetando
@@ -848,7 +850,7 @@ func init() { model.Register(&User{}) } // para make:migration
 | `nullable` | Permite NULL (los punteros ya lo son) |
 | `size:N` | `VARCHAR(N)` (por defecto 255) |
 | `type:text` / `type:decimal(10,2)` | Tipo SQL explícito |
-| `default:x` | Default en la tabla **y** aplicado en `Create` si el campo está vacío |
+| `default:x` | Default en la tabla **y** aplicado en `Create` si el campo está vacío (`model.Create(c, &p, "active")` conserva el `false`/`0` de esas columnas: checkboxes sin marcar) |
 | `hidden` | No se selecciona salvo `WithHidden()` |
 | `hash` | Se hashea con argon2id al crear/actualizar (si no está hasheado) |
 | `json` | Fuerza guardar como JSON (automático para map/slice/struct) |
@@ -1033,7 +1035,23 @@ token CSRF. `auth.SignJWT(claims)` / `auth.ParseJWT(token)` para claims propios;
 
 `Logout`, `auth.Revoke(sid, exp)` y `auth.RevokeToken(token)` invalidan sesiones y JWT. Se guardan
 en la tabla `_bluebird_revoked_sessions` (con copia en memoria) y sobreviven reinicios.
-`AUTH_REVOCATION=memory` o `auth.SetStore(miStore)` (por ejemplo Redis) para cambiarlo.
+`auth.RevokeUser(id)` cierra **todas** las sesiones y JWT de un usuario (cambio de contraseña, cuenta
+desactivada). `AUTH_REVOCATION=memory` o `auth.SetStore(miStore)` (por ejemplo Redis) para cambiarlo.
+
+### Tokens con propósito, 2FA y redirecciones
+
+```go
+// Enlaces de un solo tipo: un token de "password-reset" no sirve como sesión ni como login pendiente
+tok, err := auth.EncryptFor("password-reset", resetToken{…})
+err = auth.DecryptFor("password-reset", tok, &t)
+
+// 2FA: State guarda el secreto cifrado, el último código usado y los códigos de recuperación
+st, recovery, ok, err := otp.Enroll(secret, in.Code)  // activar
+next, ok, err := st.Check(in.Code)                    // verificar: guardá next (el código no se reutiliza)
+
+hash.VerifyDummy(in.Password)                         // el email no existe: tarda lo mismo que Verify
+c.Redirect(bluebird.LocalURL(c.Query("from"), "/dashboard")) // solo rutas de este sitio
+```
 
 > **`APP_KEY` es obligatoria en producción** (32+ caracteres): sin ella `Login` falla. En
 > desarrollo se usa una clave temporal (las sesiones se pierden al reiniciar). Generala con
@@ -1095,9 +1113,25 @@ if res := lim.Allow("ip:" + c.IP()); !res.Allowed { … res.RetryAfter … }
 lim.Reset(key) // por ejemplo, después de un login correcto
 ```
 
+**Limitá también por cuenta** lo que verifica una contraseña o un código. Solo por IP no alcanza: con
+muchas direcciones se sigue probando contra la misma cuenta.
+
+```go
+var loginAttempts = ratelimit.New(10, 15*time.Minute) // una sola instancia, fuera del handler
+
+if err := c.Throttle(loginAttempts, in.Email); err != nil { // 429 con Retry-After
+	return err
+}
+```
+
+`make:auth` ya lo trae en login, 2FA y reset de contraseña, y el panel admin en su 2FA. La
+contrapartida: quien conozca un email puede bloquear el login de esa cuenta hasta 15 minutos
+(restablecer la contraseña lo desbloquea).
+
 Ventana deslizante en memoria (por proceso). Responde 429 con `Retry-After` y `X-RateLimit-*`
 (JSON para APIs). La IP sale de `TRUSTED_PROXIES`: con `0` (default) se usa la IP TCP y se
-ignoran los headers (cualquiera puede falsificarlos); con nginx usá `1`.
+ignoran los headers (cualquiera puede falsificarlos); con nginx usá `1`. Las IPv6 se agrupan por
+/64, que es lo que recibe un solo cliente.
 
 ---
 
@@ -1316,10 +1350,27 @@ WebSockets, la base y los hooks). `GET /healthz` responde `{"status":"ok"}` (y v
 
 ---
 
+### Cola de jobs
+
+```go
+q := jobs.New(db.Default(), jobs.Options{Workers: 4, KeepDone: 7 * 24 * time.Hour})
+jobs.RegisterJSON(q, "email.bienvenida", func(ctx context.Context, p Bienvenida) error { … })
+q.Start(ctx)
+id, err := q.Enqueue(c, "email.bienvenida", Bienvenida{UserID: u.ID}, jobs.WithDelay(time.Minute))
+```
+
+Se guarda en la base, con reintentos y espera creciente. Si el proceso muere con un job a medias,
+otro worker lo retoma cuando vence su `Lease` (2 min; se renueva mientras el job trabaja), así que
+**un job puede ejecutarse más de una vez**: hacelos repetibles. `KeepDone` borra los terminados viejos
+(`q.Prune` a mano).
+
+---
+
 ## 💻 CLI
 
 `bluebird help` muestra todo. **`bluebird make model Post` es igual a `bluebird make:model Post`**
-(lo mismo para `migrate status`, `make crud`, etc.).
+(lo mismo para `migrate status`, `make crud`, etc.). Dentro de un proyecto también ejecuta tus
+comandos (`bluebird user:create`), y ante un error de tipeo sugiere el parecido.
 
 ### Proyecto
 
@@ -1327,8 +1378,8 @@ WebSockets, la base y los hooks). `GET /healthz` responde `{"status":"ok"}` (y v
 | --- | --- |
 | `bluebird new <nombre>` | Proyecto completo listo para correr |
 | `bluebird dev` | Compila, ejecuta con `APP_DEBUG=true` y reinicia al cambiar `.go`/`.env`; el navegador se recarga solo |
-| `bluebird make:model Post [--soft] [--uuid]` | `app/models/post.go` (se registra solo) |
-| `bluebird make:crud Product` | Modelo + handlers + páginas (DataTable + form) + rutas en `app/routes.go` |
+| `bluebird make:model Post [--fields …] [--soft] [--uuid]` | `app/models/post.go` (se registra solo) |
+| `bluebird make:crud Product [--fields …] [--api] [--react]` | Modelo + handlers + páginas (DataTable + form) + rutas en `app/routes.go`. Con `--api`, solo JSON. Si el modelo ya existe usa sus campos |
 | `bluebird make:handler Contact` | `app/handlers/contact.go` |
 | `bluebird make:middleware Audit` | `app/middleware/audit.go` |
 | `bluebird make:page about` | `resources/views/pages/about.html` (acepta `blog/post`) |
@@ -1336,6 +1387,15 @@ WebSockets, la base y los hooks). `GET /healthz` responde `{"status":"ok"}` (y v
 | `bluebird css build` · `css watch` | Tailwind v4 standalone (sin Node) → `public/css/app.css` |
 | `bluebird build [--os linux --arch arm64] [--all] [--desktop] [--out dist]` | Binarios `CGO_ENABLED=0 -trimpath -s -w` (compila el CSS antes) |
 | `bluebird deploy:init` · `deploy [--setup]` · `deploy:rollback` | Ver [Despliegue](#-despliegue-en-vps) |
+
+`--fields` arma el modelo, el formulario, la validación y la tabla de una vez:
+
+```bash
+bluebird make:crud Product --fields "name:string!,price:float=0,active:bool=true,notes:text?,published_at:date?"
+```
+
+Tipos: `string`, `text`, `email`, `url`, `int`, `float`, `bool`, `date`, `datetime`. Después del tipo:
+`!` único, `?` opcional (NULL), `=valor` por defecto.
 
 ### Comandos del binario de la app
 
@@ -1349,8 +1409,9 @@ El CLI los ejecuta con `go run .`; en producción se usan directamente: `./miapp
 | `migrate` · `migrate:status` · `migrate:rollback [--steps N]` · `migrate:fresh [--force] [--seed]` | Migraciones |
 | `make:migration [nombre]` · `make:seed <nombre>` | Generadores que necesitan los modelos compilados |
 | `seed [--force] [nombres…]` | Seeds |
-| `key:generate [--write]` | `APP_KEY` nueva (la escribe en `.env`) |
-| `db:backup` | Copia consistente de SQLite con `VACUUM INTO` → `storage/backups/` |
+| `key:generate [--write] [--force]` | `APP_KEY` nueva (la escribe en `.env`; `--force` para reemplazar una existente: cierra las sesiones y deja ilegibles los secretos 2FA) |
+| `db:backup [--gzip] [--keep N]` | Copia consistente de SQLite con `VACUUM INTO` → `storage/backups/` |
+| `db:restore <archivo>` | Restaura un `.db` o `.db.gz` |
 | `version` · `help` · comandos propios (`app.Command`) | |
 
 ---
@@ -1386,6 +1447,7 @@ bluebird build --desktop --all           # binarios que abren la ventana con dob
   Windows/macOS/Linux y devuelven `desktop.ErrCancelled` si el usuario cancela.
 - **Auto-login local opcional:** `desktop.AutoAuth(...)` autentica solo loopback (`127.0.0.1`/`::1`)
   en `DESKTOP_MODE` sin exponer acceso automático a clientes LAN ni detrás de proxies.
+- El código de acceso LAN admite 5 intentos por dispositivo y 30 en total cada 15 minutos.
 - Se cierra sola cuando se cierra la última ventana (`DESKTOP_IDLE_EXIT`, 4 s por defecto) salvo
   que `NoIdleExit`, `KeepAlive` o `Tray` estén activos.
 - Cookies sin `Secure` (corre en `http://127.0.0.1`).
@@ -1407,6 +1469,8 @@ bluebird deploy:init        # pregunta dominio, www, SSH, carpeta, usuario, puer
                             # proxy (nginx | caddy | none), Certbot, email, UFW
 bluebird deploy --setup     # primera vez: prepara el servidor y despliega
 bluebird deploy             # cada vez: compila, sube, migra, reinicia y verifica /healthz
+bluebird deploy --with-db   # además reemplaza la base del servidor por la local: detiene el servicio,
+                            # respalda la actual y la repone si falla la migración o el health check
 bluebird deploy:rollback    # vuelve a la versión anterior
 ```
 
@@ -1501,8 +1565,11 @@ func TestHome(t *testing.T) {
   accidentales.
 - Uploads: MIME real, sin ejecutables, `os.Root`, servidos con `nosniff` + CSP `sandbox`.
 - Headers de seguridad, HSTS en https, límite de body, timeouts del servidor (Slowloris).
-- Rate limit con IP real que no se puede falsificar (`TRUSTED_PROXIES`).
-- Redirects post-login solo a rutas locales (`safeRedirect` en el proyecto generado).
+- Rate limit con IP real que no se puede falsificar (`TRUSTED_PROXIES`), y además por cuenta en login,
+  2FA y reset de contraseña.
+- Códigos 2FA de un solo uso; restablecer la contraseña cierra todas las sesiones.
+- Redirects post-login solo a rutas locales (`bluebird.LocalURL`).
+- Webhooks salientes: no llegan a redes internas ni siguen redirecciones.
 - WebSocket con verificación de `Origin`, auth y límite de tamaño.
 - `config` en plantillas nunca expone claves, secretos ni contraseñas.
 
@@ -1541,10 +1608,6 @@ func TestHome(t *testing.T) {
 
 Implementado en esta versión: todo lo documentado arriba. Próximos pasos propuestos:
 
-- **Mailer** SMTP con plantillas HTML (`mail.Send`; `app.Views.RenderString` ya permite renderizarlas).
-- **Cola de jobs persistida en SQLite** con reintentos (`jobs.Dispatch`), además de `app.Every`.
-- **Panel admin automático** a partir de los modelos registrados (listado con TableQuery + forms).
-- **OAuth** (Google/GitHub) como en Lila.
 - Optimización de imágenes (redimensionado/WebP) en uploads.
 - Rutas localizadas (`/es/…`, `/en/…`) y helper `hreflang`.
 - Métricas (`/_bb/stats`) protegidas y panel de logs.

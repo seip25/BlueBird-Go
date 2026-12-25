@@ -282,7 +282,36 @@ func (f *Field) dest(rv reflect.Value) any {
 	if f.JSON {
 		return &jsonScanner{target: ptr}
 	}
+	if f.References != "" {
+		// A reference added to a table with rows is NULL in the old ones (see
+		// migrate.AddColumn): read it as the zero value.
+		switch p := ptr.(type) {
+		case *int64:
+			return &nullable[int64]{p}
+		case *int:
+			return &nullable[int]{p}
+		case *int32:
+			return &nullable[int32]{p}
+		case *uint64:
+			return &nullable[uint64]{p}
+		case *uint:
+			return &nullable[uint]{p}
+		case *string:
+			return &nullable[string]{p}
+		}
+	}
 	return ptr
+}
+
+type nullable[T any] struct{ target *T }
+
+func (n *nullable[T]) Scan(src any) error {
+	var v sql.Null[T]
+	if err := v.Scan(src); err != nil {
+		return err
+	}
+	*n.target = v.V
+	return nil
 }
 
 type jsonScanner struct{ target any }

@@ -20,6 +20,7 @@ import (
 	"github.com/seip25/bluebird-go/config"
 	"github.com/seip25/bluebird-go/db"
 	"github.com/seip25/bluebird-go/desktop"
+	"github.com/seip25/bluebird-go/internal/textutil"
 	"github.com/seip25/bluebird-go/migrate"
 )
 
@@ -63,7 +64,7 @@ func (a *App) RunArgs(args []string) error {
 		for n := range a.commands {
 			names = append(names, n)
 		}
-		if s := closest(name, names); s != "" {
+		if s := textutil.Closest(name, names); s != "" {
 			return fmt.Errorf("unknown command %q: did you mean %q?", name, s)
 		}
 		a.printHelp()
@@ -415,38 +416,6 @@ func writeEnvKey(file, key, value string) error {
 		return err
 	}
 	return os.Chmod(file, 0o600) // WriteFile keeps the mode of an existing file
-}
-
-// closest returns the name most similar to s, or "" when none is close.
-func closest(s string, names []string) string {
-	best, dist := "", 3 // up to two changes
-	sort.Strings(names)
-	for _, n := range names {
-		if d := editDistance(s, n); d < dist && d < len(s) {
-			best, dist = n, d
-		}
-	}
-	return best
-}
-
-func editDistance(a, b string) int {
-	row := make([]int, len(b)+1)
-	for j := range row {
-		row[j] = j
-	}
-	for i := 1; i <= len(a); i++ {
-		prev := row[0]
-		row[0] = i
-		for j := 1; j <= len(b); j++ {
-			cost := prev
-			if a[i-1] != b[j-1] {
-				cost++
-			}
-			prev = row[j]
-			row[j] = min(cost, row[j]+1, row[j-1]+1)
-		}
-	}
-	return row[len(b)]
 }
 
 func gzipFile(src, dst string) error {

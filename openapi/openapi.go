@@ -237,6 +237,9 @@ func schemaFor(t reflect.Type, schemas map[string]any) map[string]any {
 	case reflect.Float32, reflect.Float64:
 		return map[string]any{"type": "number"}
 	case reflect.Slice, reflect.Array:
+		if t.Elem().Kind() == reflect.Uint8 { // encoding/json writes []byte as base64
+			return map[string]any{"type": "string", "contentEncoding": "base64"}
+		}
 		return map[string]any{
 			"type":  "array",
 			"items": schemaFor(t.Elem(), schemas),
@@ -247,7 +250,7 @@ func schemaFor(t reflect.Type, schemas map[string]any) map[string]any {
 			"additionalProperties": schemaFor(t.Elem(), schemas),
 		}
 	case reflect.Struct:
-		name := t.Name()
+		name := schemaName(t)
 		if name != "" {
 			if _, exists := schemas[name]; !exists {
 				// Reserve to break recursive cycles.
@@ -262,17 +265,46 @@ func schemaFor(t reflect.Type, schemas map[string]any) map[string]any {
 	}
 }
 
+var (
+	pkgPathRe = regexp.MustCompile(`[A-Za-z0-9._~/-]*/`)
+	refCharRe = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
+)
+
+// schemaName is the type name with only the characters a $ref admits:
+// Result[app/models.Product] → Result_models.Product.
+func schemaName(t reflect.Type) string {
+	return strings.Trim(refCharRe.ReplaceAllString(pkgPathRe.ReplaceAllString(t.Name(), ""), "_"), "_")
+}
+
 func buildStructSchema(t reflect.Type, schemas map[string]any) map[string]any {
 	props := map[string]any{}
 	var required []string
 
 	for i := 0; i < t.NumField(); i++ {
 		f := t.Field(i)
-		if !f.IsExported() {
-			continue
-		}
 		tag := f.Tag.Get("json")
 		if tag == "-" {
+			continue
+		}
+		// Embedded structs (model.Base) are part of the same JSON object.
+		if et := f.Type; f.Anonymous && tag == "" {
+			for et.Kind() == reflect.Pointer {
+				et = et.Elem()
+			}
+			if et.Kind() == reflect.Struct && et != reflect.TypeOf(time.Time{}) && et != t {
+				inner := buildStructSchema(et, schemas)
+				for name, p := range inner["properties"].(map[string]any) {
+					if _, ok := props[name]; !ok {
+						props[name] = p
+					}
+				}
+				if req, ok := inner["required"].([]string); ok && f.Type.Kind() != reflect.Pointer {
+					required = append(required, req...)
+				}
+				continue
+			}
+		}
+		if !f.IsExported() {
 			continue
 		}
 		parts := strings.Split(tag, ",")

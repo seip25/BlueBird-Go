@@ -26,6 +26,7 @@ import (
 	"text/tabwriter"
 
 	"github.com/seip25/bluebird-go/config"
+	"github.com/seip25/bluebird-go/internal/textutil"
 )
 
 //go:embed all:skeleton all:stubs
@@ -50,7 +51,7 @@ var forwarded = map[string]string{
 	"make:migration":   "Generate a migration from the models",
 	"make:seed":        "Create a SQL seed file",
 	"seed":             "Run seeds",
-	"key:generate":     "Generate APP_KEY (--write)",
+	"key:generate":     "Generate APP_KEY (--write; --force replaces an existing one)",
 	"db:backup":        "Back up the SQLite database (--gzip, --keep N)",
 	"db:restore":       "Restore a SQLite database from a .db or .db.gz backup",
 }
@@ -62,11 +63,11 @@ func init() {
 		"make:admin":      {"Mount automatic /admin panel with 2FA enabled by default [--react] [--no-2fa] [--yes]", cmdMakeAdmin},
 		"make:component":  {"Create a component: make:component alert-box", cmdMakeComponent},
 		"make:layout":     {"Create a layout: make:layout admin", cmdMakeLayout},
-		"make:model":      {"Create a model: make:model Post [--fields Name:string,Price:float] [--soft] [--uuid] [--yes]", cmdMakeModel},
+		"make:model":      {"Create a model: make:model Post [--fields name:string!,price:float=0,notes:text?] [--soft] [--uuid] [--yes]", cmdMakeModel},
 		"make:handler":    {"Create a handler: make:handler Contact", cmdMakeHandler},
 		"make:middleware": {"Create a middleware: make:middleware Audit", cmdMakeMiddleware},
 		"make:page":       {"Create a page: make:page about", cmdMakePage},
-		"make:crud":       {"Create model + handlers + pages + routes: make:crud Product [--react] [--yes]", cmdMakeCrud},
+		"make:crud":       {"Create model + handlers + pages + routes: make:crud Product [--fields name:string!,price:float=0,notes:text?] [--api] [--react] [--yes]", cmdMakeCrud},
 		"make:ui":         {"Copy UI components to resources/views/components/ui [names…] [--force]", cmdMakeUI},
 		"react:init":      {"Initialize React + Vite + TypeScript hybrid stack [--js] [--install]", cmdReactInit},
 		"react:dev":       {"Run Vite HMR and bluebird dev in parallel", cmdReactDev},
@@ -123,6 +124,15 @@ func main() {
 		err = c.run(args)
 	} else if _, ok := forwarded[name]; ok {
 		err = forward(name, args)
+	} else if _, statErr := os.Stat("go.mod"); statErr == nil && !strings.HasPrefix(name, "-") {
+		// It may be a command of the app: a.Command("user:create", …).
+		if err = forward(name, args); err != nil {
+			if s := suggest(name); s != "" {
+				err = fmt.Errorf("%q failed: did you mean `bluebird %s`?", name, s)
+			}
+		}
+	} else if s := suggest(name); s != "" {
+		err = fmt.Errorf("unknown command %q: did you mean %q?", name, s)
 	} else {
 		help()
 		err = fmt.Errorf("unknown command %q", name)
@@ -131,6 +141,18 @@ func main() {
 		fmt.Fprintln(os.Stderr, "✗", err)
 		os.Exit(1)
 	}
+}
+
+// suggest returns the command most similar to a mistyped one.
+func suggest(name string) string {
+	var names []string
+	for n := range commands {
+		names = append(names, n)
+	}
+	for n := range forwarded {
+		names = append(names, n)
+	}
+	return textutil.Closest(name, names)
 }
 
 func help() {

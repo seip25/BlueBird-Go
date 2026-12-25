@@ -336,13 +336,15 @@ func runBench(targetURL string, total, concurrency int, client *http.Client) (*b
 			for range jobsCh {
 				t0 := time.Now()
 				resp, err := client.Get(targetURL)
+				if err == nil { // reading the body is part of the request
+					_, err = io.Copy(io.Discard, resp.Body)
+					_ = resp.Body.Close()
+				}
 				d := time.Since(t0)
 				mu.Lock()
 				if err != nil {
 					errCount++
 				} else {
-					_, _ = io.Copy(io.Discard, resp.Body)
-					_ = resp.Body.Close()
 					statuses[resp.StatusCode]++
 					latencies = append(latencies, d)
 				}
