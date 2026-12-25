@@ -9,12 +9,12 @@ func generateReactAuthPages(force bool) error {
 		"resources/react/pages/Auth/Login.tsx": `import React from "react";
 import { Link, useForm } from "@bluebird";
 
-export default function Login({ next = "/dashboard" }: { next?: string }) {
-  const form = useForm({ email: "", password: "", remember: false, next });
+export default function Login({ from = "" }: { from?: string }) {
+  const form = useForm({ email: "", password: "", from });
 
   const onSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    await form.post("/login");
+    await form.post("/login").catch(() => {}); // the errors are shown below
   };
 
   return (
@@ -47,6 +47,7 @@ export default function Login({ next = "/dashboard" }: { next?: string }) {
             />
             {form.errors.password && <p className="mt-1 text-xs text-destructive">{form.errors.password}</p>}
           </div>
+          {form.message && Object.keys(form.errors).length === 0 && <p role="alert" className="text-sm text-destructive">{form.message}</p>}
           <button
             type="submit"
             disabled={form.processing}
@@ -55,6 +56,9 @@ export default function Login({ next = "/dashboard" }: { next?: string }) {
             {form.processing ? "Ingresando…" : "Ingresar"}
           </button>
         </form>
+        <p className="mt-4 text-center text-sm">
+          <Link href="/forgot-password" className="text-muted-foreground underline">¿Olvidaste tu contraseña?</Link>
+        </p>
         <p className="mt-4 text-center text-sm text-muted-foreground">
           ¿No tenés cuenta? <Link href="/register" className="text-primary underline">Crear cuenta</Link>
         </p>
@@ -67,11 +71,11 @@ export default function Login({ next = "/dashboard" }: { next?: string }) {
 import { Link, useForm } from "@bluebird";
 
 export default function Register() {
-  const form = useForm({ name: "", email: "", password: "" });
+  const form = useForm({ name: "", email: "", password: "", password_confirmation: "" });
 
   const onSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    await form.post("/register");
+    await form.post("/register").catch(() => {}); // the errors are shown below
   };
 
   return (
@@ -107,6 +111,7 @@ export default function Register() {
             <input
               id="f-password"
               type="password"
+              autoComplete="new-password"
               required
               value={form.data.password}
               onChange={(e) => form.setData("password", e.target.value)}
@@ -114,6 +119,20 @@ export default function Register() {
             />
             {form.errors.password && <p className="mt-1 text-xs text-destructive">{form.errors.password}</p>}
           </div>
+          <div>
+            <label htmlFor="f-password_confirmation" className="block text-sm font-medium">Repetir contraseña</label>
+            <input
+              id="f-password_confirmation"
+              type="password"
+              autoComplete="new-password"
+              required
+              value={form.data.password_confirmation}
+              onChange={(e) => form.setData("password_confirmation", e.target.value)}
+              className="mt-1 h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
+            />
+            {form.errors.password_confirmation && <p className="mt-1 text-xs text-destructive">{form.errors.password_confirmation}</p>}
+          </div>
+          {form.message && Object.keys(form.errors).length === 0 && <p role="alert" className="text-sm text-destructive">{form.message}</p>}
           <button
             type="submit"
             disabled={form.processing}
@@ -137,7 +156,7 @@ export default function TwoFactor() {
   const form = useForm({ code: "" });
   const onSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    await form.post("/login/2fa");
+    await form.post("/login/2fa").catch(() => {}); // the errors are shown below
   };
 
   return (
@@ -157,6 +176,7 @@ export default function TwoFactor() {
             className="h-10 w-full rounded-md border border-input bg-background px-3 text-center font-mono text-lg tracking-widest"
           />
           {form.errors.code && <p className="text-xs text-destructive">{form.errors.code}</p>}
+          {form.message && Object.keys(form.errors).length === 0 && <p role="alert" className="text-sm text-destructive">{form.message}</p>}
           <button type="submit" disabled={form.processing} className="h-9 w-full rounded-md bg-primary text-sm font-medium text-primary-foreground">
             Verificar
           </button>
@@ -166,25 +186,43 @@ export default function TwoFactor() {
   );
 }
 `,
-		"resources/react/pages/Auth/Account2FA.tsx": `import React from "react";
+		"resources/react/pages/Auth/Account2FA.tsx": `import React, { useState } from "react";
 import { useForm } from "@bluebird";
 
-export default function Account2FA({ enabled, secret, qrSVG, recoveryCodes }: { enabled: boolean; secret?: string; qrSVG?: string; recoveryCodes?: string[] }) {
+export default function Account2FA({ enabled, secret, qrSVG }: { enabled: boolean; secret?: string; qrSVG?: string }) {
   const form = useForm({ code: "" });
+  // The server sends the recovery codes only once, when 2FA is enabled.
+  const [recoveryCodes, setRecoveryCodes] = useState<string[]>([]);
+  const enable = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const res = await form.post<{ recoveryCodes?: string[] }>("/account/2fa/enable").catch(() => null);
+    if (res?.recoveryCodes) {
+      setRecoveryCodes(res.recoveryCodes);
+      form.reset();
+    }
+  };
+  const disable = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (await form.post("/account/2fa/disable").catch(() => null)) {
+      setRecoveryCodes([]);
+      form.reset();
+    }
+  };
 
   return (
     <div className="mx-auto max-w-xl px-4 py-10">
       <div className="rounded-xl border border-border bg-card p-6 shadow-xs space-y-4">
         <h1 className="text-xl font-semibold">Autenticación en dos pasos (2FA)</h1>
-        {enabled ? (
+        {enabled || recoveryCodes.length > 0 ? (
           <>
             <p className="text-sm text-emerald-600 dark:text-emerald-400">2FA está activo con Google Authenticator.</p>
-            {recoveryCodes && recoveryCodes.length > 0 && (
+            {recoveryCodes.length > 0 && <p className="text-sm">Guardá estos códigos de recuperación: no se vuelven a mostrar.</p>}
+            {recoveryCodes.length > 0 && (
               <div className="grid grid-cols-2 gap-2 rounded-lg border border-border bg-muted p-3 font-mono text-xs">
                 {recoveryCodes.map((c) => <div key={c}>{c}</div>)}
               </div>
             )}
-            <form onSubmit={(e) => { e.preventDefault(); void form.post("/account/2fa/disable").catch(() => {}); }} className="flex gap-2">
+            <form onSubmit={disable} className="flex gap-2">
               <label htmlFor="f-code" className="sr-only">Código 2FA o de recuperación</label>
               <input
                 id="f-code"
@@ -198,14 +236,14 @@ export default function Account2FA({ enabled, secret, qrSVG, recoveryCodes }: { 
                 Desactivar 2FA
               </button>
             </form>
-            {form.errors.code && <p className="text-xs text-destructive">{form.errors.code}</p>}
+            {(form.errors.code || form.message) && <p role="alert" className="text-xs text-destructive">{form.errors.code || form.message}</p>}
           </>
         ) : (
           <>
             <p className="text-sm text-muted-foreground">Escaneá este código QR con Google Authenticator e ingresá el código generado.</p>
             {qrSVG && <div className="inline-block rounded-lg border border-border bg-white p-3" dangerouslySetInnerHTML={{ __html: qrSVG }} />}
             {secret && <p className="font-mono text-xs text-muted-foreground">Clave manual: {secret}</p>}
-            <form onSubmit={(e) => { e.preventDefault(); void form.post("/account/2fa/enable"); }} className="flex gap-2">
+            <form onSubmit={enable} className="flex gap-2">
               <label htmlFor="f-code" className="sr-only">Código de 6 dígitos</label>
               <input
                 id="f-code"
@@ -219,6 +257,7 @@ export default function Account2FA({ enabled, secret, qrSVG, recoveryCodes }: { 
                 Activar
               </button>
             </form>
+            {(form.errors.code || form.message) && <p role="alert" className="text-xs text-destructive">{form.errors.code || form.message}</p>}
           </>
         )}
       </div>

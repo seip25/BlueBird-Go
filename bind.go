@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"mime/multipart"
 	"net/http"
 	"net/url"
@@ -125,9 +126,6 @@ func (c *Ctx) Decode(v any) error {
 			decodeValuesToMap(elem, r.PostForm)
 		}
 	}
-	if isStruct {
-		resetProtected(elem)
-	}
 	return nil
 }
 
@@ -187,6 +185,7 @@ func decodeJSONFields(rv reflect.Value, raw map[string]json.RawMessage) error {
 			continue
 		}
 		if json.Unmarshal(msg, fv.Addr().Interface()) == nil {
+			resetProtected(fv) // encoding/json does not know bind:"-"
 			continue
 		}
 		// Lenient fallback: strings (or lists of strings) coming from forms.
@@ -213,22 +212,60 @@ func decodeJSONFields(rv reflect.Value, raw map[string]json.RawMessage) error {
 	return nil
 }
 
-// resetProtected zeroes fields tagged bind:"-" (also inside embedded structs).
+// resetProtected zeroes the fields tagged bind:"-" of a value decoded by
+// encoding/json, at any depth: {"items":[{"price":1}]} cannot fill
+// Items[].Price when it is protected. Fields of the struct itself are never
+// decoded, so they keep the value they had.
 func resetProtected(rv reflect.Value) {
-	t := rv.Type()
-	for i := 0; i < t.NumField(); i++ {
-		f := t.Field(i)
-		fv := rv.Field(i)
-		if f.Tag.Get("bind") == "-" {
-			if fv.CanSet() {
-				fv.SetZero()
-			}
-			continue
+	switch rv.Kind() {
+	case reflect.Pointer:
+		if !rv.IsNil() {
+			resetProtected(rv.Elem())
 		}
-		if f.Anonymous && fv.Kind() == reflect.Struct {
-			resetProtected(fv)
+	case reflect.Slice, reflect.Array:
+		if !mayHaveFields(rv.Type().Elem()) {
+			return
+		}
+		for i := 0; i < rv.Len(); i++ {
+			resetProtected(rv.Index(i))
+		}
+	case reflect.Map:
+		if !mayHaveFields(rv.Type().Elem()) {
+			return
+		}
+		for _, k := range rv.MapKeys() {
+			v := reflect.New(rv.Type().Elem()).Elem()
+			v.Set(rv.MapIndex(k))
+			resetProtected(v)
+			rv.SetMapIndex(k, v)
+		}
+	case reflect.Struct:
+		t := rv.Type()
+		for i := 0; i < t.NumField(); i++ {
+			f := t.Field(i)
+			if !f.IsExported() && !f.Anonymous {
+				continue
+			}
+			fv := rv.Field(i)
+			if f.Tag.Get("bind") == "-" {
+				if fv.CanSet() {
+					fv.SetZero()
+				}
+				continue
+			}
+			if mayHaveFields(f.Type) {
+				resetProtected(fv)
+			}
 		}
 	}
+}
+
+func mayHaveFields(t reflect.Type) bool {
+	switch t.Kind() {
+	case reflect.Struct, reflect.Pointer, reflect.Slice, reflect.Array, reflect.Map:
+		return true
+	}
+	return false
 }
 
 func formName(f reflect.StructField) string {
@@ -379,7 +416,7 @@ func setScalar(fv reflect.Value, s string) error {
 			return nil
 		}
 		n, err := strconv.ParseFloat(strings.ReplaceAll(s, ",", "."), fv.Type().Bits())
-		if err != nil {
+		if err != nil || math.IsNaN(n) || math.IsInf(n, 0) { // neither can be stored nor sent as JSON
 			return errors.New("must be a number")
 		}
 		fv.SetFloat(n)

@@ -82,6 +82,12 @@ func (a *App) defaultErrorHandler(c *Ctx, err error) {
 	case db.IsUniqueViolation(err):
 		code = http.StatusConflict
 		a.Logger.Warn("unique violation", "error", err, "method", c.R.Method, "path", c.R.URL.Path)
+	case db.IsForeignKeyViolation(err):
+		code, message = http.StatusConflict, i18n.T(c.Lang(), "bluebird.related")
+		a.Logger.Warn("foreign key violation", "error", err, "method", c.R.Method, "path", c.R.URL.Path)
+	case db.IsInvalidValue(err):
+		code = http.StatusBadRequest
+		a.Logger.Warn("value refused by the database", "error", err, "method", c.R.Method, "path", c.R.URL.Path)
 	case errors.As(err, &mbe), errors.Is(err, upload.ErrTooLarge):
 		code = http.StatusRequestEntityTooLarge
 		message = err.Error()
@@ -144,6 +150,7 @@ var frameworkMessages = map[string]map[string]string{
 	"es": {
 		"bluebird.home": "Volver al inicio", "bluebird.back": "Volver", "bluebird.retry": "Reintentar",
 		"bluebird.validation": "Revisá los datos ingresados",
+		"bluebird.related":    "Otros registros usan estos datos, o el registro relacionado no existe.",
 		"bluebird.http.400":   "La solicitud no es válida.",
 		"bluebird.http.401":   "Necesitás iniciar sesión.",
 		"bluebird.http.403":   "No tenés permiso para ver esta página.",
@@ -159,13 +166,14 @@ var frameworkMessages = map[string]map[string]string{
 		"bluebird.title.404":  "Página no encontrada",
 		"bluebird.title.403":  "Acceso denegado",
 		"bluebird.title.405":  "Método no permitido",
-		"bluebird.title.409":  "Registro duplicado",
+		"bluebird.title.409":  "Conflicto con otros datos",
 		"bluebird.title.500":  "Error del servidor",
 		"bluebird.title.401":  "No autorizado",
 	},
 	"en": {
 		"bluebird.home": "Back to home", "bluebird.back": "Go back", "bluebird.retry": "Retry",
 		"bluebird.validation": "Please check the highlighted fields",
+		"bluebird.related":    "Other records use this data, or the related record does not exist.",
 		"bluebird.http.400":   "The request is not valid.",
 		"bluebird.http.401":   "You need to sign in.",
 		"bluebird.http.403":   "You are not allowed to see this page.",

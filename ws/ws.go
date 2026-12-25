@@ -34,6 +34,10 @@ import (
 	"github.com/seip25/bluebird-go/config"
 )
 
+// StatusSessionEnded is the close code sent when the session of a connection
+// ended. bluebird.js does not reconnect after it.
+const StatusSessionEnded websocket.StatusCode = 4401
+
 // Message is a frame.
 type Message struct {
 	Type string          `json:"type"`
@@ -187,6 +191,9 @@ func (c *Conn) readLoop(ctx context.Context) {
 			c.Send("error", map[string]any{"message": "invalid message"})
 			continue
 		}
+		if !c.alive() {
+			return
+		}
 		switch msg.Type {
 		case "ping":
 			c.Send("pong", nil)
@@ -243,6 +250,9 @@ func (c *Conn) writeLoop(ctx context.Context) {
 				return
 			}
 		case <-ticker.C:
+			if !c.alive() {
+				return
+			}
 			pctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			err := c.ws.Ping(pctx)
 			cancel()
@@ -251,6 +261,16 @@ func (c *Conn) writeLoop(ctx context.Context) {
 			}
 		}
 	}
+}
+
+// alive closes the connection when the session that opened it ended (logout,
+// revocation, expiration): the token was only checked on the way in.
+func (c *Conn) alive() bool {
+	if c.User == nil || auth.Check(c.User) == nil {
+		return true
+	}
+	_ = c.ws.Close(StatusSessionEnded, "session ended")
+	return false
 }
 
 func safe(h *Hub, fn func()) {
@@ -324,6 +344,23 @@ func (c *Conn) sendRaw(b []byte) {
 		c.closed = true
 		close(c.done)
 	}
+}
+
+// DisconnectUser closes every connection of a user now, without waiting for
+// the next check of the session (e.g. right after auth.RevokeUser).
+func (h *Hub) DisconnectUser(id int64) int {
+	h.mu.RLock()
+	var list []*Conn
+	for c := range h.conns {
+		if c.User != nil && c.User.ID == id {
+			list = append(list, c)
+		}
+	}
+	h.mu.RUnlock()
+	for _, c := range list {
+		go c.ws.Close(StatusSessionEnded, "session ended")
+	}
+	return len(list)
 }
 
 // Join adds the connection to a room.

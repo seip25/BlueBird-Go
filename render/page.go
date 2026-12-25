@@ -47,6 +47,7 @@ type Page struct {
 	canonical bool
 	noLayout  bool
 	partial   bool
+	private   bool // rendered for a logged-in user
 }
 
 // Option configures a render.

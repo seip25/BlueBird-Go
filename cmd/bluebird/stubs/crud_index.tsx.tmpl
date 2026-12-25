@@ -4,7 +4,7 @@ import { Link, http, visit } from "@bluebird";
 export interface [[.Type]]Item {
   id: number | string;
 [[- range .Fields]]
-  [[.JSONName]]?: [[if .IsBool]]boolean[[else if .IsNumber]]number[[else]]string[[end]] | null;
+  [[.JSONName]]?: [[if .IsBool]]boolean[[else if .IsNumber]]number[[else if .IsRef]]string | number[[else]]string[[end]] | null;
 [[- end]]
   [key: string]: unknown;
 }
@@ -12,7 +12,12 @@ export interface [[.Type]]Item {
 export default function [[.Plural]]Index({ items = [] }: { items?: [[.Type]]Item[] }) {
   const remove = async (id: number | string) => {
     if (!confirm("¿Eliminar este registro?")) return;
-    await http("/api/[[.Table]]/" + id, { method: "DELETE" });
+    try {
+      await http("/api/[[.Table]]/" + id, { method: "DELETE" });
+    } catch (err) {
+      alert((err as Error).message);
+      return;
+    }
     await visit("/[[.Table]]", { replace: true });
   };
 

@@ -1,8 +1,13 @@
 package render
 
 import (
+	"io/fs"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/fstest"
+
+	"github.com/seip25/bluebird-go/assets"
 )
 
 func testKnown(names ...string) func(string) bool {
@@ -199,5 +204,19 @@ func TestCompileXTagsIgnoredInGoActionsAndLineNumbers(t *testing.T) {
 	lines := strings.Split(out, "\n")
 	if len(lines) < 6 || lines[5] != `<p>after</p>` {
 		t.Fatalf("line 6 should be <p>after</p>, got lines:\n%s", out)
+	}
+}
+
+func TestPaginationKeepsTheFilters(t *testing.T) {
+	e := New(Config{Sources: []fs.FS{assets.Views(), fstest.MapFS{"pages/p.html": {Data: []byte(`<x-pagination :current="5" :total="900000" :base='print "/u?q=" (urlquery .q)' />`)}}}})
+	w := httptest.NewRecorder()
+	if err := e.Render(w, httptest.NewRequest("GET", "/", nil), "p", map[string]any{"q": `a&b"`}); err != nil {
+		t.Fatal(err)
+	}
+	html := w.Body.String()
+	for _, want := range []string{`href="/u?q=a%26b%22&amp;page=6"`, `page=900000"`, "…", `aria-current="page">5<`} {
+		if !strings.Contains(html, want) {
+			t.Errorf("without %s:\n%s", want, html)
+		}
 	}
 }

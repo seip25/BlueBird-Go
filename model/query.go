@@ -81,7 +81,9 @@ func (q *Q[T]) OrWhere(cond string, args ...any) *Q[T] {
 	return q
 }
 
-// WhereEq adds column = value (value nil → IS NULL).
+// WhereEq adds column = value (nil → IS NULL, a slice → IN). Do not pass values
+// of type any decoded from the request (BindMap): the client would choose the
+// condition. Bind to a struct instead.
 func (q *Q[T]) WhereEq(column string, value any) *Q[T] {
 	c, ok := q.col(column)
 	if !ok {
@@ -120,7 +122,7 @@ func (q *Q[T]) WhereIn(column string, values any) *Q[T] {
 // WhereNotIn adds column NOT IN (values).
 func (q *Q[T]) WhereNotIn(column string, values any) *Q[T] {
 	if c, ok := q.col(column); ok {
-		if reflect.ValueOf(values).Len() == 0 {
+		if values == nil || reflect.ValueOf(values).Len() == 0 {
 			return q
 		}
 		q.Where(c+" NOT IN (?)", values)

@@ -25,6 +25,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -37,6 +38,7 @@ import (
 	"github.com/seip25/bluebird-go/desktop"
 	"github.com/seip25/bluebird-go/i18n"
 	"github.com/seip25/bluebird-go/middleware"
+	"github.com/seip25/bluebird-go/netutil"
 	"github.com/seip25/bluebird-go/render"
 	"github.com/seip25/bluebird-go/seo"
 	"github.com/seip25/bluebird-go/upload"
@@ -176,6 +178,8 @@ func withSkipConfigLoad() Option { return func(o *options) { o.skipConfigLoad = 
 func withNoGlobalLogger() Option { return func(o *options) { o.noGlobalLogger = true } }
 
 // SkipCSRF dynamically adds URL path prefixes to skip in the CSRF middleware.
+// They match whole segments: "/api/hook" does not exempt /api/hooks-admin
+// ("/api/hook*" does).
 func (a *App) SkipCSRF(prefixes ...string) {
 	a.csrfMu.Lock()
 	a.csrfExempt = append(a.csrfExempt, prefixes...)
@@ -186,8 +190,7 @@ func (a *App) isCSRFExemptPath(p string) bool {
 	a.csrfMu.RLock()
 	defer a.csrfMu.RUnlock()
 	for _, prefix := range a.csrfExempt {
-		clean := strings.TrimSpace(strings.TrimSuffix(prefix, "*"))
-		if clean != "" && strings.HasPrefix(p, clean) {
+		if netutil.PathHasPrefix(p, prefix) {
 			return true
 		}
 	}
@@ -322,7 +325,7 @@ func newLogger(debug bool) (*slog.Logger, io.Closer) {
 	if file := config.Get("LOG_FILE"); file != "" {
 		p := config.Path(file)
 		_ = os.MkdirAll(filepath.Dir(p), 0o755)
-		if f, err := os.OpenFile(p, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
+		if f, err := os.OpenFile(p, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o640); err == nil {
 			out = f
 			closer = f
 		}
@@ -360,7 +363,7 @@ func (a *App) registerInternal() {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
 		w.WriteHeader(code)
-		_ = json.NewEncoder(w).Encode(map[string]any{"status": status, "version": Version})
+		_ = json.NewEncoder(w).Encode(map[string]any{"status": status}) // public: no version
 	})
 	a.mux.HandleFunc("GET /health/details", a.healthDetailsHandler)
 	prefix := upload.URLPrefix()
@@ -543,7 +546,7 @@ func (a *App) SEO(o seo.Options) {
 			return u
 		}
 		scheme := "http"
-		if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+		if netutil.IsSecure(r) {
 			scheme = "https"
 		}
 		return scheme + "://" + r.Host
@@ -568,12 +571,28 @@ func (a *App) SEO(o seo.Options) {
 				return
 			}
 		}
+		out := s.XML
+		if page := r.URL.Query().Get("page"); page != "" {
+			n, _ := strconv.Atoi(page)
+			body := s.PageXML(n)
+			if body == nil {
+				http.NotFound(w, r)
+				return
+			}
+			out = func() []byte { return body }
+		} else if s.Pages() > 1 {
+			out = func() []byte { return s.IndexXML(s.Base + "/sitemap.xml") }
+		}
 		w.Header().Set("Content-Type", "application/xml; charset=utf-8")
-		w.Header().Set("Cache-Control", "public, max-age=3600")
-		_, _ = w.Write(s.XML())
+		if config.AppURL() != "" {
+			w.Header().Set("Cache-Control", "public, max-age=3600")
+		} else { // the links come from the Host header: a shared cache must not keep them
+			w.Header().Set("Cache-Control", "private, no-cache")
+		}
+		_, _ = w.Write(out())
 	})
 	a.mux.HandleFunc("GET /robots.txt", func(w http.ResponseWriter, r *http.Request) {
-		rb := seo.Robots{Allow: o.Allow, Disallow: disallow, Sitemap: base(r) + "/sitemap.xml"}
+		rb := seo.Robots{Allow: o.Allow, Disallow: seo.RobotsRules(disallow), Sitemap: base(r) + "/sitemap.xml"}
 		if !config.IsProduction() && config.Bool("ROBOTS_BLOCK_NON_PROD", true) {
 			rb = seo.Robots{Disallow: []string{"/"}}
 		}

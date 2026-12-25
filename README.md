@@ -73,11 +73,12 @@ CSS y migraciones embebidas) y usa aprox. **~20–60 MB de RAM**.En el VPS solo 
 25. [Tareas periódicas y hooks](#-tareas-periódicas-y-hooks)
 26. [CLI](#-cli)
 27. [Aplicación de escritorio](#-aplicación-de-escritorio)
-28. [Build y despliegue en VPS](#-despliegue-en-vps)
-29. [Tests](#-tests)
-30. [Seguridad por defecto](#-seguridad-por-defecto)
-31. [Equivalencias con @seip/nextjs y Lila](#-equivalencias-con-seipnextjs-y-lila)
-32. [Roadmap](#-roadmap)
+28. [React (modo híbrido)](#-react-modo-híbrido)
+29. [Build y despliegue en VPS](#-despliegue-en-vps)
+30. [Tests](#-tests)
+31. [Seguridad por defecto](#-seguridad-por-defecto)
+32. [Equivalencias con @seip/nextjs y Lila](#-equivalencias-con-seipnextjs-y-lila)
+33. [Roadmap](#-roadmap)
 
 ---
 
@@ -237,6 +238,7 @@ prioridad creciente). **Las variables reales del sistema siempre ganan.** Soport
 | `APP_DEBUG` | `false` | Recarga en caliente, errores detallados, plantillas desde disco |
 | `APP_URL` | — | URL pública (canonical, sitemap, cookies `Secure` si es https) |
 | `APP_KEY` | — | **Obligatoria en producción** (32+ caracteres). `key:generate --write` |
+| `APP_PREVIOUS_KEYS` | — | Claves anteriores, separadas por coma: siguen abriendo sesiones y secretos mientras rotás `APP_KEY` (`key:rotate`) |
 | `APP_DESCRIPTION` `APP_KEYWORDS` `APP_AUTHOR` `OG_IMAGE` `APP_ICON` | — | Valores SEO por defecto |
 | `TITLE_TEMPLATE` | `{title} - {project}` | Formato del `<title>` |
 | `APP_TIMEZONE` | — | Zona para el helper `date` (ej. `America/Montevideo`) |
@@ -258,10 +260,11 @@ prioridad creciente). **Las variables reales del sistema siempre ganan.** Soport
 | `AUTO_MIGRATE` | `false` | Ejecuta migraciones pendientes al arrancar (siempre en escritorio) |
 | `SESSION_COOKIE` `SESSION_TTL` | `bb_session` `7d` | Cookie de sesión y duración (`15m`, `12h`, `7d`, `2w`) |
 | `JWT_SECRET` `JWT_TTL` | deriva de `APP_KEY` `1h` | Secreto propio para JWT (compartible con otros servicios) |
+| `JWT_PREVIOUS_SECRETS` | — | Secretos JWT anteriores que todavía se aceptan |
 | `LOGIN_URL` `HOME_URL` | `/login` `/dashboard` | Redirecciones de `auth.Required` / `auth.Guest` |
 | `AUTH_REVOCATION` | `db` | `memory` para no persistir sesiones revocadas |
 | `COOKIE_SECURE` | auto | Fuerza el flag `Secure` |
-| `CSRF_EXEMPT` `CSRF_TRUSTED_ORIGINS` | — | Rutas sin CSRF (webhooks) y orígenes confiables |
+| `CSRF_EXEMPT` `CSRF_TRUSTED_ORIGINS` | — | Rutas sin CSRF (webhooks), por segmentos enteros, y orígenes confiables |
 | `UPLOAD_DIR` `UPLOAD_URL` `UPLOAD_MAX_SIZE` | `storage/uploads` `/uploads` `10 MB` | Subidas |
 | `TAILWIND_MODE` `TAILWIND_CSS` | `auto` `css/app.css` | `auto` · `build` · `play` (ver [Tailwind](#tailwind)) |
 | `WS_ALLOWED_ORIGINS` | — | Orígenes extra para WebSocket |
@@ -360,6 +363,7 @@ return bluebird.BadRequest("Falta el id")          // 400
 return bluebird.NewError(402, "Pago requerido")
 return bluebird.Wrap(500, err, "No se pudo guardar") // se loguea err, se muestra el mensaje
 return err // validate.Errors → 422 · model.ErrNotFound → 404 · upload.ErrTooLarge → 413 · otro → 500
+           // valor repetido o registro relacionado → 409 · valor que la base rechaza → 400
 ```
 
 | Cliente | Respuesta |
@@ -615,7 +619,7 @@ snackbar / `[data-message]` → errores por campo (422) junto a cada input (o en
 | --- | --- |
 | `data-bb-form` | Activa el envío AJAX (también lo activan `data-toast`, `data-snackbar`, `data-target`, `data-redirect`). `data-native` lo desactiva |
 | `data-method="PUT"` | Método (los forms HTML solo soportan GET/POST) |
-| `data-confirm="¿Seguro?"` (+ `data-danger`) | Diálogo de confirmación (también en links y botones) |
+| `data-confirm="¿Seguro?"` (+ `data-danger`) | Diálogo de confirmación en links, botones y cualquier form, incluso los que no usan AJAX (`data-confirm-text` = detalle) |
 | `data-toast[="Título"]` · `data-toast-error` · `data-snackbar` · `data-message="#sel"` | Feedback |
 | `data-redirect="/x"` · `data-redirect-delay="800"` · `data-reload` | Después del éxito |
 | `data-reset` / `data-reset="password,confirm"` | Limpia el form o algunos campos |
@@ -633,6 +637,8 @@ Eventos: `bb:request`, `bb:success`, `bb:error` (con `detail` = resultado).
 | Atributo | Efecto |
 | --- | --- |
 | `data-toggle="theme"` | Modo oscuro/claro (guardado en `localStorage`, sin parpadeo) |
+| `data-toggle="command"` | Abre la paleta de comandos |
+| `data-back` · `data-reload-page` | Volver atrás · recargar la página |
 | `data-modal-target="#dialog"` · `data-close-modal` | `<dialog>` nativo (clic en el fondo cierra) |
 | `data-drawer="#menu"` · `data-drawer-close` · `data-orientation="left|right|top|bottom"` | Drawer |
 | `data-dropdown="#menu"` | Menú desplegable (cierra con clic afuera / Esc) |
@@ -662,6 +668,8 @@ const users = await Http("/api/users");                       // GET con CSRF, J
 await Http("/api/users", "POST", { name: "Ana" });             // errores → throw (err.status, err.data)
 await Http("/upload", "POST", false, new FormData(form));
 
+Object.assign(Bluebird.messages.es, { confirm: "¿Seguro?" });   // textos propios: es, en, pt, fr según <html lang>
+
 new BBDataTable("#tabla", { data, columns: [{ key: "name", title: "Nombre" }], rowsPerPage: 20,
   editUrl: "/users/{id}/edit", deleteUrl: "/api/users/{id}" });
 ```
@@ -682,6 +690,11 @@ feed.on("notice", (d) => bb("toast", { title: d.message }));
 ```html
 <div data-sse="/events" data-sse-event="notice" data-sse-swap="prepend" data-sse-toast="Aviso"></div>
 ```
+
+`Http()` manda el token CSRF solo a este sitio. La navegación nunca inserta HTML de otro origen: si una
+ruta redirige afuera, el navegador va a esa página, y los destinos `javascript:` se rechazan. Con
+`middleware.CSPWithNonce()` funciona igual: solo corren los scripts que llevan el nonce de la respuesta
+(`<script nonce="{{ .CSPNonce }}">`).
 
 Reconexión con backoff exponencial + jitter (0,5 s → 15 s), heartbeat cada 25 s, reconexión
 inmediata al volver online o a la pestaña, re-join de salas.
@@ -713,7 +726,7 @@ func Register(c *bluebird.Ctx) error {
 ```
 
 - **Bind:** solo llena los campos del struct (anti mass-assignment). Los campos con `bind:"-"`
-  (id, timestamps de `model.Base`, `role`…) **se ponen en cero siempre**, aunque vengan en el body.
+  (id, timestamps de `model.Base`, `role`…) **nunca se llenan desde el request**, tampoco dentro de structs, listas o mapas anidados.
   Convierte strings de formularios a `bool`, números y fechas (también cuando llegan como JSON
   desde bluebird.js). Nombre del campo: tag `json`, luego `form`, luego snake_case.
   Los textos llegan tal como se escribieron: usá `validate:"trim"` para quitar espacios (una
@@ -738,8 +751,11 @@ func Register(c *bluebird.Ctx) error {
 | `pattern=regex` / `regex=` | Expresión regular (al final del tag) |
 | `trim` `lower` `upper` `xss` | Modificadores que cambian el valor antes de validar |
 
-- Las reglas (salvo `required`) se omiten si el valor está vacío.
-- Structs anidados se validan solos (`address.city`).
+- Las reglas (salvo `required`) se omiten si el valor está vacío, **y `0` cuenta como vacío**: para
+  exigir al menos 1 usá `required,min=1`.
+- Structs anidados se validan solos (`address.city`), también dentro de listas y mapas
+  (`items.0.price`). `dive` aplica las reglas que siguen a cada elemento de una lista:
+  `Tags []string` con `validate:"max=5,dive,required,max=20"`.
 - Mensajes en **es, en, pt, fr** según `c.Lang()`. `label:"Nombre"` cambia el nombre en el
   mensaje y `message:"…"` lo reemplaza entero.
 
@@ -974,7 +990,8 @@ migrate.RegisterSeed("001_admin", func(ctx context.Context) error {
 ```
 
 Historial en `_bluebird_migrations` y `_bluebird_seeds`. Los archivos van embebidos en el binario.
-Con `AUTO_MIGRATE=true` (y siempre en escritorio) se aplican al arrancar.
+Con `AUTO_MIGRATE=true` (y siempre en escritorio) se aplican al arrancar. Si varios servidores
+arrancan a la vez, uno migra y los demás esperan.
 
 ---
 
@@ -1038,6 +1055,24 @@ en la tabla `_bluebird_revoked_sessions` (con copia en memoria) y sobreviven rei
 `auth.RevokeUser(id)` cierra **todas** las sesiones y JWT de un usuario (cambio de contraseña, cuenta
 desactivada). `AUTH_REVOCATION=memory` o `auth.SetStore(miStore)` (por ejemplo Redis) para cambiarlo.
 
+Con varios procesos sobre la misma base, los demás se enteran de un cierre de sesión en unos 10 segundos.
+
+Los WebSocket y los SSE abiertos se cierran cuando termina la sesión (código 4401 en WebSocket). El panel
+admin cierra las sesiones de una cuenta al cambiarle el rol, el email, la contraseña o desactivarla.
+
+Un JWT firmado con un claim `use` propio (`"use": "download"`) no sirve para iniciar sesión.
+
+### Cambiar `APP_KEY`
+
+```bash
+bluebird key:rotate      # clave nueva en .env; la anterior pasa a APP_PREVIOUS_KEYS (nadie pierde la sesión)
+# reiniciá la app
+bluebird key:reseal      # vuelve a cifrar los secretos 2FA con la clave nueva (o: key:reseal tabla.columna)
+# pasado SESSION_TTL, vaciá APP_PREVIOUS_KEYS
+```
+
+`auth.Reseal(valor)` hace lo mismo con un valor cifrado con `auth.Encrypt`.
+
 ### Tokens con propósito, 2FA y redirecciones
 
 ```go
@@ -1093,6 +1128,9 @@ app.SkipCSRF("/webhooks_paypal") // también se puede agregar al registrar rutas
 // o CSRF_EXEMPT=/webhooks/,/api/public/   CSRF_TRUSTED_ORIGINS=https://…
 ```
 
+Las rutas exentas se comparan por segmentos enteros: `/webhooks` cubre `/webhooks/stripe` pero no
+`/webhooks-admin`. Terminá la ruta en `*` para un prefijo de texto (`/webhooks*`).
+
 Las peticiones API con `Authorization: Bearer <token>` y sin cookie de sesión activa saltan
 automáticamente la validación CSRF.
 
@@ -1127,6 +1165,13 @@ if err := c.Throttle(loginAttempts, in.Email); err != nil { // 429 con Retry-Aft
 `make:auth` ya lo trae en login, 2FA y reset de contraseña, y el panel admin en su 2FA. La
 contrapartida: quien conozca un email puede bloquear el login de esa cuenta hasta 15 minutos
 (restablecer la contraseña lo desbloquea).
+
+Con varios procesos o servidores, `Shared` lleva la cuenta en la base (tabla `bb_rate_limits`); si la
+base falla, sigue en memoria:
+
+```go
+var loginAttempts = ratelimit.New(10, 15*time.Minute).Shared("login")
+```
 
 Ventana deslizante en memoria (por proceso). Responde 429 con `Retry-After` y `X-RateLimit-*`
 (JSON para APIs). La IP sale de `TRUSTED_PROXIES`: con `0` (default) se usa la IP TCP y se
@@ -1199,6 +1244,7 @@ app.WS("/ws", hub)
 hub.ToUser(userID, "notification", bluebird.M{"text": "Nuevo pedido"})
 hub.Broadcast("", "deploy", nil)                                // a todos
 hub.Count("lobby")
+hub.DisconnectUser(userID)                                      // cierra las conexiones de un usuario
 ```
 
 Protocolo JSON `{"type", "data", "room"}`. Incluye `ping/pong`, `join/leave` autorizados por
@@ -1289,7 +1335,10 @@ app.SEO(seo.Options{
 })
 ```
 
-Las rutas GET sin parámetros se agregan solas (salvo privadas y `.NoIndex()`). Fuera de
+Las rutas GET sin parámetros se agregan solas (salvo privadas y `.NoIndex()`). Los prefijos se
+comparan por segmentos enteros (`/admin` no oculta `/administracion`). Con más de 50.000 direcciones,
+`/sitemap.xml` pasa a ser un índice de varias páginas. Definí `APP_URL`: sin ella los enlaces salen del
+header `Host`. A quien inició sesión las páginas se le envían con `Cache-Control: private, no-cache`. Fuera de
 producción `robots.txt` bloquea todo (`ROBOTS_BLOCK_NON_PROD=false` para desactivarlo).
 
 ---
@@ -1342,11 +1391,12 @@ app.Every(time.Hour, "limpiar-sesiones", func(ctx context.Context) error {
 })
 app.OnStart(func(ctx context.Context) error { return precalentarCache(ctx) })
 app.OnShutdown(func(ctx context.Context) error { return cola.Flush(ctx) })
-app.Command("user:create", "Crea un usuario admin", func(ctx context.Context, args []string) error { … })
+app.Command("stock:import", "Importa el stock", func(ctx context.Context, args []string) error { … })
 ```
 
 El servidor se apaga ordenadamente con `SIGINT`/`SIGTERM` (termina requests en curso, cierra
-WebSockets, la base y los hooks). `GET /healthz` responde `{"status":"ok"}` (y verifica la base).
+WebSockets, la base y los hooks). `GET /healthz` responde `{"status":"ok"}` (y verifica la base), sin
+revelar la versión.
 
 ---
 
@@ -1362,7 +1412,7 @@ id, err := q.Enqueue(c, "email.bienvenida", Bienvenida{UserID: u.ID}, jobs.WithD
 Se guarda en la base, con reintentos y espera creciente. Si el proceso muere con un job a medias,
 otro worker lo retoma cuando vence su `Lease` (2 min; se renueva mientras el job trabaja), así que
 **un job puede ejecutarse más de una vez**: hacelos repetibles. `KeepDone` borra los terminados viejos
-(`q.Prune` a mano).
+(`q.Prune` a mano). Desde la consola: `jobs:list --status failed`, `jobs:retry <id>` y `jobs:prune`.
 
 ---
 
@@ -1370,7 +1420,7 @@ otro worker lo retoma cuando vence su `Lease` (2 min; se renueva mientras el job
 
 `bluebird help` muestra todo. **`bluebird make model Post` es igual a `bluebird make:model Post`**
 (lo mismo para `migrate status`, `make crud`, etc.). Dentro de un proyecto también ejecuta tus
-comandos (`bluebird user:create`), y ante un error de tipeo sugiere el parecido.
+comandos (`bluebird stock:import`), y ante un error de tipeo sugiere el parecido.
 
 ### Proyecto
 
@@ -1385,7 +1435,8 @@ comandos (`bluebird user:create`), y ante un error de tipeo sugiere el parecido.
 | `bluebird make:page about` | `resources/views/pages/about.html` (acepta `blog/post`) |
 | `bluebird make:ui [button input …] [--force]` | Copia componentes UI para editarlos |
 | `bluebird css build` · `css watch` | Tailwind v4 standalone (sin Node) → `public/css/app.css` |
-| `bluebird build [--os linux --arch arm64] [--all] [--desktop] [--out dist]` | Binarios `CGO_ENABLED=0 -trimpath -s -w` (compila el CSS antes) |
+| `bluebird build [--os linux --arch arm64] [--all] [--desktop] [--installer] [--out dist]` | Binarios `CGO_ENABLED=0 -trimpath -s -w` (compila el CSS antes) |
+| `bluebird react:init` · `react:dev` · `react:build` · `react:types` · `react:routes` · `react:ui` | Ver [React](#-react-modo-híbrido) |
 | `bluebird deploy:init` · `deploy [--setup]` · `deploy:rollback` | Ver [Despliegue](#-despliegue-en-vps) |
 
 `--fields` arma el modelo, el formulario, la validación y la tabla de una vez:
@@ -1396,6 +1447,10 @@ bluebird make:crud Product --fields "name:string!,price:float=0,active:bool=true
 
 Tipos: `string`, `text`, `email`, `url`, `int`, `float`, `bool`, `date`, `datetime`. Después del tipo:
 `!` único, `?` opcional (NULL), `=valor` por defecto.
+
+`category:ref` apunta a otro modelo que ya existe en `app/models` (`Category`): crea la columna
+`category_id` con su clave foránea, un `<select>` en el formulario y la comprobación de que el registro
+existe. Con otro nombre: `author:ref:User?`.
 
 ### Comandos del binario de la app
 
@@ -1410,6 +1465,10 @@ El CLI los ejecuta con `go run .`; en producción se usan directamente: `./miapp
 | `make:migration [nombre]` · `make:seed <nombre>` | Generadores que necesitan los modelos compilados |
 | `seed [--force] [nombres…]` | Seeds |
 | `key:generate [--write] [--force]` | `APP_KEY` nueva (la escribe en `.env`; `--force` para reemplazar una existente: cierra las sesiones y deja ilegibles los secretos 2FA) |
+| `key:rotate` · `key:reseal [tabla.columna…]` | [Cambiar `APP_KEY`](#cambiar-app_key) sin cerrar sesiones |
+| `user:create <email> [--name] [--role admin] [--password-stdin]` | Crea un usuario (sin `--password-stdin` genera la contraseña y la muestra una vez) |
+| `user:password <email>` · `2fa:reset <email>` | Cambia la contraseña · apaga el 2FA de quien perdió el teléfono. Cierran sus sesiones |
+| `jobs:list [--status failed]` · `jobs:retry <id…>\|--all` · `jobs:prune [--age 168h] [--failed]` | Cola de jobs |
 | `db:backup [--gzip] [--keep N]` | Copia consistente de SQLite con `VACUUM INTO` → `storage/backups/` |
 | `db:restore <archivo>` | Restaura un `.db` o `.db.gz` |
 | `version` · `help` · comandos propios (`app.Command`) | |
@@ -1454,9 +1513,43 @@ bluebird build --desktop --all           # binarios que abren la ventana con dob
 - Variables: `DESKTOP_BROWSER`, `DESKTOP_WIDTH`/`DESKTOP_HEIGHT`, `DESKTOP_ADDR`,
   `DESKTOP_IDLE_EXIT`, `DESKTOP_NO_IDLE_EXIT`, `DESKTOP_TRAY`, `DESKTOP_DATA_DIR`.
 
-Todo el sistema (auth, SQLite, uploads, WebSocket) funciona igual que en la web. Para firmar los
-ejecutables o crear instaladores (`.msi`, `.dmg`) usá las herramientas de cada plataforma sobre el
-binario de `dist/`.
+Todo el sistema (auth, SQLite, uploads, WebSocket) funciona igual que en la web. Con
+`bluebird build --installer --version 1.2.0` se arma además el instalador: `.exe` si está `makensis`
+(o los scripts de NSIS y WiX), `.dmg` en macOS y `.AppImage` si está `appimagetool`. No firma los
+ejecutables: usá las herramientas de cada plataforma.
+
+---
+
+## ⚛ React (modo híbrido)
+
+Go responde las rutas y React dibuja las páginas, sin una API aparte:
+
+```bash
+bluebird new tienda --react                 # o react:init dentro de un proyecto
+bluebird make:auth --react --force          # login, registro y 2FA en React
+bluebird make:crud Product --react --fields "name:string!,price:float"
+bluebird react:types && bluebird react:routes   # tipos de tus structs y rutas con nombre
+bluebird react:dev                          # Vite + app; en producción: react:build y build
+```
+
+```go
+app.Get("/products", func(c *bluebird.Ctx) error {
+	return c.React("Products/Index", bluebird.M{"items": items}, render.Title("Productos"))
+})
+```
+
+```tsx
+import { Link, useForm, visit, http, usePage } from "@bluebird";
+
+const form = useForm({ name: "", photo: null as File | null });  // con archivos se envía como multipart
+form.post("/products").catch(() => {});   // form.errors.name, form.message, form.processing
+<Link href="/products/new">Nuevo</Link>   // sin recargar; otros sitios y anclas abren como siempre
+```
+
+`c.Redirect` después de un formulario abre esa página en el cliente. Todas las páginas reciben
+`auth.user` (id, nombre, email, rol y permisos; nunca `Data` ni el id de sesión), `flashes`, `lang` y
+`appName`. Los proyectos creados antes de esta versión actualizan el cliente con
+`bluebird react:init --client`.
 
 ---
 
@@ -1560,7 +1653,7 @@ func TestHome(t *testing.T) {
 - CSRF de dos capas (`CrossOriginProtection` + token).
 - `html/template` escapa según el contexto (HTML, atributos, JS, URLs); JSON-LD y datos de
   componentes escapados contra `</script>`; claves sensibles nunca se envían a DataTables.
-- Anti mass-assignment en `Bind` (`bind:"-"`), validación declarativa.
+- Anti mass-assignment en `Bind` (`bind:"-"`, también en estructuras anidadas), validación declarativa.
 - ORM: identificadores validados, valores siempre parametrizados, sin `UPDATE`/`DELETE` masivos
   accidentales.
 - Uploads: MIME real, sin ejecutables, `os.Root`, servidos con `nosniff` + CSP `sandbox`.
@@ -1571,6 +1664,9 @@ func TestHome(t *testing.T) {
 - Redirects post-login solo a rutas locales (`bluebird.LocalURL`).
 - Webhooks salientes: no llegan a redes internas ni siguen redirecciones.
 - WebSocket con verificación de `Origin`, auth y límite de tamaño.
+- Quitar el rol o cerrar la sesión también corta los WebSocket y SSE abiertos.
+- `APP_KEY` se puede rotar sin cerrar sesiones ni perder los secretos 2FA.
+- Las páginas de quien inició sesión no quedan en cachés compartidas.
 - `config` en plantillas nunca expone claves, secretos ni contraseñas.
 
 ---
@@ -1611,7 +1707,7 @@ Implementado en esta versión: todo lo documentado arriba. Próximos pasos propu
 - Optimización de imágenes (redimensionado/WebP) en uploads.
 - Rutas localizadas (`/es/…`, `/en/…`) y helper `hreflang`.
 - Métricas (`/_bb/stats`) protegidas y panel de logs.
-- Instaladores de escritorio (`.msi`/`.dmg`/AppImage) desde `bluebird build --desktop`.
+- Firma de los instaladores de escritorio y `.msi` compilado.
 
 ---
 

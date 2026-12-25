@@ -50,7 +50,7 @@ func Parse(v url.Values, o Options) Query {
 		o.MaxLimit = 100
 	}
 	q := Query{Filters: map[string]string{}}
-	q.Q = strings.TrimSpace(v.Get("q"))
+	q.Q = clean(v.Get("q"))
 	if len([]rune(q.Q)) > 200 {
 		q.Q = string([]rune(q.Q)[:200])
 	}
@@ -78,11 +78,17 @@ func Parse(v url.Values, o Options) Query {
 		}
 	}
 	for _, col := range o.Filterable {
-		if val := strings.TrimSpace(v.Get("f_" + col)); val != "" {
+		if val := clean(v.Get("f_" + col)); val != "" {
 			q.Filters[col] = val
 		}
 	}
 	return q
+}
+
+// clean removes what a database does not accept in a text (PostgreSQL answers
+// with an error): invalid UTF-8 and NUL.
+func clean(s string) string {
+	return strings.TrimSpace(strings.ReplaceAll(strings.ToValidUTF8(s, ""), "\x00", ""))
 }
 
 // Values returns the query as URL values (for links), with overrides

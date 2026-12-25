@@ -105,3 +105,10 @@ func TestExportCSVQuery(t *testing.T) {
 		t.Fatalf("ExportCSV got:\n%q\nwant:\n%q", text, want)
 	}
 }
+
+func TestParseDropsBytesThatADatabaseRefuses(t *testing.T) {
+	q := Parse(url.Values{"q": {"a\x00b\xff "}, "f_x": {"\x00"}}, Options{Filterable: []string{"x"}})
+	if q.Q != "ab" || len(q.Filters) != 0 {
+		t.Errorf("%+v", q)
+	}
+}

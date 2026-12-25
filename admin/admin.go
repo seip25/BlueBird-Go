@@ -6,6 +6,7 @@ import (
 	"embed"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"reflect"
 	"strings"
@@ -313,6 +314,9 @@ func (p *Panel) updateHandler(c *bluebird.Ctx) error {
 		}
 		return err
 	}
+	if res.isAccount() && accessChanged(existing, vals) {
+		p.closeSessions(existing[res.Meta.PK.Column])
+	}
 	c.Flash(res.Meta.Name+" actualizado", "success")
 	return c.Redirect(p.Prefix + "/" + res.Slug)
 }
@@ -322,10 +326,64 @@ func (p *Panel) deleteHandler(c *bluebird.Ctx) error {
 	if res == nil {
 		return bluebird.NotFound()
 	}
+	existing, err := findRowByID(c, p.conn(), res.Meta, c.Param("id"))
+	if err != nil {
+		return err
+	}
 	if err := deleteRowByID(c, p.conn(), res.Meta, c.Param("id")); err != nil {
 		return err
 	}
+	if existing != nil && res.isAccount() {
+		p.closeSessions(existing[res.Meta.PK.Column])
+	}
 	return c.OK("Eliminado")
+}
+
+// isAccount reports whether the rows of the resource log in: a password and a
+// role or an active flag.
+func (r *Resource) isAccount() bool {
+	if r.Meta.Field("role") == nil && r.Meta.Field("active") == nil && r.Meta.Table != "users" {
+		return false
+	}
+	for _, f := range r.Meta.Fields {
+		if f.Hash {
+			return true
+		}
+	}
+	return false
+}
+
+// accessChanged reports whether an edit changes who can log in or what they
+// can do. The session keeps the role it had: without closing it, a demoted or
+// disabled user would keep the access until it expires.
+func accessChanged(old map[string]any, vals map[string]string) bool {
+	for col, v := range vals {
+		switch col {
+		case "password":
+			if strings.TrimSpace(v) != "" {
+				return true
+			}
+		case "active", "enabled":
+			if isTruthy(old[col]) != isTruthy(v) {
+				return true
+			}
+		case "role", "roles", "permissions", "perms", "email":
+			if fmt.Sprint(old[col]) != v {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (p *Panel) closeSessions(id any) {
+	uid := toInt64(id)
+	if uid == 0 {
+		return
+	}
+	if err := auth.RevokeUser(uid); err != nil {
+		slog.Error("admin: the sessions of the user could not be closed", "user", uid, "error", err)
+	}
 }
 
 func (p *Panel) renderFormErrors(c *bluebird.Ctx, res *Resource, fields []FieldSpec, action string, isEdit bool, errs map[string]string, title string) error {

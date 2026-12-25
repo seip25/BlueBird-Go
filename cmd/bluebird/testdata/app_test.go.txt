@@ -30,7 +30,7 @@ func newApp(t *testing.T) (*bluebird.TestApp, context.Context) {
 		"APP_KEY": strings.Repeat("k", 43), "APP_TIMEZONE": "America/Argentina/Buenos_Aires"}))
 	Routes(ta.App)
 	ctx := ta.Context()
-	for _, m := range []any{&models.User{}, &models.Product{}} {
+	for _, m := range []any{&models.User{}, &models.Product{}, &models.Sale{}} {
 		for _, stmt := range migrate.CreateTable(db.SQLite, model.MustMeta(m)) {
 			if _, err := ta.DB.Exec(ctx, stmt); err != nil {
 				t.Fatal(err)
@@ -222,5 +222,48 @@ func TestCrud(t *testing.T) {
 	form.Set("mail", "not an email")
 	if res := send("/products/1", form); res.Code != http.StatusUnprocessableEntity {
 		t.Errorf("invalid = %d", res.Code)
+	}
+}
+
+// Sale has a product and, optionally, a seller (fields "ref" of make:crud).
+func TestCrudWithRelatedModels(t *testing.T) {
+	ta, ctx := newApp(t)
+	seller := newUser(t, ctx, "ana@test.com")
+	product := models.Product{Name: "Mesa <b>", Sku: "A1", Due: time.Now()}
+	if err := model.Create(ctx, &product); err != nil {
+		t.Fatal(err)
+	}
+	id := &auth.Identity{ID: seller.ID, Role: "user"}
+	send := func(method, path string, form url.Values) *bluebird.TestResponse {
+		r := ta.NewRequest(method, path, strings.NewReader(form.Encode()), "Content-Type", "application/x-www-form-urlencoded")
+		return ta.DoAs(id, ta.AttachCSRF(r))
+	}
+	html := ta.DoAs(id, ta.NewRequest(http.MethodGet, "/sales/new", nil)).String()
+	for _, want := range []string{`<select id="f-product_id"`, `>Mesa &lt;b&gt;</option>`, `<select id="f-seller_id"`, `>Ana</option>`} {
+		if !strings.Contains(html, want) {
+			t.Errorf("form without %s:\n%s", want, html)
+		}
+	}
+	for _, bad := range []url.Values{
+		{"note": {"x"}, "total": {"1"}},                                                 // no product
+		{"note": {"x"}, "total": {"1"}, "product_id": {"99"}},                           // it does not exist
+		{"note": {"x"}, "total": {"1"}, "product_id": {"1"}, "seller_id": {"99"}},       // nor the seller
+		{"note": {"x"}, "total": {"1"}, "product_id": {"1 OR 1=1"}, "seller_id": {"1"}}, // not a number
+	} {
+		if res := send(http.MethodPost, "/sales", bad); res.Code != http.StatusUnprocessableEntity {
+			t.Errorf("%v = %d %s", bad, res.Code, res.String())
+		} else if !strings.Contains(res.String(), "Mesa") {
+			t.Errorf("%v: the form with errors has no options", bad)
+		}
+	}
+	if res := send(http.MethodPost, "/sales", url.Values{"note": {"x"}, "total": {"1"}, "product_id": {"1"}, "seller_id": {""}}); res.Code >= 400 {
+		t.Fatalf("create = %d %s", res.Code, res.String())
+	}
+	sale, err := model.Find[models.Sale](ctx, 1)
+	if err != nil || sale.ProductID != product.ID || sale.SellerID != nil {
+		t.Fatalf("%+v %v", sale, err)
+	}
+	if res := send(http.MethodDelete, "/api/products/1", nil); res.Code != http.StatusConflict {
+		t.Errorf("delete a product in use = %d %s", res.Code, res.String())
 	}
 }

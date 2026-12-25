@@ -47,6 +47,15 @@ func TestReactInitTypesRoutesAndUI(t *testing.T) {
 		t.Fatalf("unexpected tsconfig.json:\n%s", string(tsCfg))
 	}
 
+	client := filepath.Join("resources", "react", "client", "bluebird.tsx")
+	_ = os.WriteFile(client, []byte("old"), 0o644)
+	if err := cmdReactInit([]string{"--client"}); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(client); !strings.Contains(string(b), "export function useForm") {
+		t.Fatal("--client did not update the module")
+	}
+
 	// 2. react types from Go struct (including model.Base and model.UUIDBase)
 	modelSrc := `package models
 import (
@@ -60,7 +69,19 @@ type Product struct {
 	Price float64 ` + "`json:\"price\"`" + `
 	Note *string ` + "`json:\"note,omitempty\"`" + `
 	Tags []string ` + "`json:\"tags\"`" + `
+	Status Status ` + "`json:\"status\"`" + `
+	Notes []*string ` + "`json:\"notes\"`" + `
+	Total int64 ` + "`json:\"total,string\"`" + `
+	Lang string ` + "`json:\"x-lang\"`" + `
+	Extra sql.NullString ` + "`json:\"extra\"`" + `
+	Owner *Session ` + "`json:\"owner\"`" + `
+	Audit
 	PublishedAt time.Time ` + "`json:\"published_at\"`" + `
+}
+type Status string
+type Audit struct {
+	By string ` + "`json:\"by\"`" + `
+	Title int ` + "`json:\"title\"`" + `
 }
 type Session struct {
 	model.UUIDBase
@@ -90,6 +111,13 @@ type Session struct {
 		"export interface Session",
 		"id: string;",
 		"token: string;",
+		"status: string;",
+		"notes: (string | null)[];",
+		"total: string;",
+		`"x-lang": string;`,
+		"extra: unknown;",
+		"owner?: Session | null;",
+		"by: string;",
 	} {
 		if !strings.Contains(tsStr, want) {
 			t.Fatalf("bluebird.ts missing %q:\n%s", want, tsStr)
@@ -105,6 +133,9 @@ func Routes(a *bluebird.App) {
 	panel.Get("", nil).Name("dashboard")
 	api := a.Group("/api")
 	api.Get("/products/{id}", nil).Name("products.show")
+	api.Group("/v1").Get("/files/{path...}", nil).NoIndex().Name("files")
+	a.Get("/raw/{$}", nil).Name("raw")
+	a.Group("/x").Group("y").Post("z", nil)
 	// bluebird:routes
 }
 `
@@ -118,6 +149,9 @@ func Routes(a *bluebird.App) {
 	}
 	if !strings.Contains(string(routesTS), `"products.show": "/api/products/{id}"`) ||
 		!strings.Contains(string(routesTS), `"dashboard": "/dashboard"`) ||
+		!strings.Contains(string(routesTS), `"files": "/api/v1/files/{path...}"`) ||
+		!strings.Contains(string(routesTS), `"raw": "/raw/"`) ||
+		!strings.Contains(string(routesTS), `"post.x.y.z": "/x/y/z"`) ||
 		strings.Contains(string(routesTS), `"/dashboard/"`) ||
 		!strings.Contains(string(routesTS), "export function apiRoute") {
 		t.Fatalf("unexpected routes.ts:\n%s", string(routesTS))

@@ -67,3 +67,17 @@ func TestBuildDesktopInstallerStaging(t *testing.T) {
 		t.Fatalf("expected acme.desktop in AppDir: %v", err)
 	}
 }
+
+func TestInstallerIdentity(t *testing.T) {
+	if a, b := upgradeCode("acme"), upgradeCode("other"); a == b || a != upgradeCode("acme") || len(a) != 36 {
+		t.Errorf("upgrade codes: %s %s", a, b)
+	}
+	if got := bundleID("Mi App_ñ"); got != "com.bluebird.mi-app--" {
+		t.Errorf("bundle id: %s", got)
+	}
+	for in, want := range map[string]string{"v1.2.3-rc1": "1.2.3", "2": "2.0.0", "1.x.99999": "1.0.0", "1.2.3.4": "1.2.3"} {
+		if got := normalizeMSIversion(in); got != want {
+			t.Errorf("%s: %s, want %s", in, got, want)
+		}
+	}
+}

@@ -13,12 +13,18 @@
 // so pass a pointer. A rule other than required is skipped when the value is
 // empty: add "required" to make it mandatory. "pattern=" must be the last rule
 // because the regular expression may contain commas.
+//
+// The structs inside lists are validated too (errors in "items.0.price"), and
+// the rules after "dive" apply to each element of a list:
+//
+//	Tags []string `json:"tags" validate:"max=10,dive,trim,required,max=30"`
 package validate
 
 import (
 	"fmt"
 	"html"
 	"reflect"
+	"strconv"
 	"strings"
 	"sync"
 	"unicode"
@@ -121,7 +127,9 @@ type fieldInfo struct {
 	label   string
 	message string
 	rules   []rule
+	dive    []rule // rules after "dive": they apply to each element of a list
 	nested  bool
+	list    bool // slice, array or map: its elements are validated too
 }
 
 var structCache sync.Map // reflect.Type → []fieldInfo
@@ -194,8 +202,9 @@ func infoFor(t reflect.Type) []fieldInfo {
 		for ft.Kind() == reflect.Pointer {
 			ft = ft.Elem()
 		}
-		nested := ft.Kind() == reflect.Struct && ft.PkgPath() != "time" && tag != "-"
-		if tag == "" && !nested {
+		nested := isPlainStruct(ft) && tag != "-"
+		list := ft.Kind() == reflect.Slice || ft.Kind() == reflect.Array || ft.Kind() == reflect.Map
+		if tag == "" && !nested && !(list && holdsStructs(ft)) {
 			continue
 		}
 		if tag == "-" {
@@ -209,11 +218,73 @@ func infoFor(t reflect.Type) []fieldInfo {
 		if label == "" {
 			label = name
 		}
-		out = append(out, fieldInfo{index: i, name: name, label: label, message: f.Tag.Get("message"), rules: parseRules(tag), nested: nested})
+		fi := fieldInfo{index: i, name: name, label: label, message: f.Tag.Get("message"), rules: parseRules(tag), nested: nested}
+		for j, r := range fi.rules {
+			if r.name == "dive" {
+				if !list {
+					panic(fmt.Sprintf("validate: dive on field %s.%s, which is not a list", t.Name(), f.Name))
+				}
+				fi.rules, fi.dive = fi.rules[:j:j], fi.rules[j+1:]
+				break
+			}
+		}
+		fi.list = list && (len(fi.dive) > 0 || holdsStructs(ft))
+		out = append(out, fi)
 	}
 	structCache.Store(t, out)
 	return out
 }
+
+func isPlainStruct(t reflect.Type) bool {
+	return t.Kind() == reflect.Struct && t.PkgPath() != "time"
+}
+
+// holdsStructs reports whether the elements of a list are structs.
+func holdsStructs(t reflect.Type) bool {
+	e := t.Elem()
+	for e.Kind() == reflect.Pointer {
+		e = e.Elem()
+	}
+	return isPlainStruct(e)
+}
+
+// validateList validates each element: field "items.0.price", "tags.2".
+func validateList(list, parent reflect.Value, fi fieldInfo, name, lang string, errs *Errors) {
+	each := func(key string, el reflect.Value) {
+		elName := name + "." + key
+		if len(fi.dive) > 0 {
+			applyModifiers(el, fi.dive)
+			item := fieldInfo{label: fi.label, message: fi.message, rules: fi.dive}
+			if failed := checkField(el, parent, item, elName, lang); failed != nil {
+				*errs = append(*errs, *failed)
+				return
+			}
+		}
+		if inner := deref(el); inner.Kind() == reflect.Struct && isPlainStruct(inner.Type()) {
+			validateStruct(inner, elName, lang, errs)
+		}
+	}
+	switch list.Kind() {
+	case reflect.Slice, reflect.Array:
+		for i := 0; i < list.Len() && len(*errs) < maxListErrors; i++ {
+			each(strconv.Itoa(i), list.Index(i))
+		}
+	case reflect.Map:
+		for _, k := range list.MapKeys() {
+			if len(*errs) >= maxListErrors {
+				return
+			}
+			// Elements of a map cannot be changed in place (trim, lower…).
+			el := reflect.New(list.Type().Elem()).Elem()
+			el.Set(list.MapIndex(k))
+			each(fmt.Sprint(k.Interface()), el)
+			list.SetMapIndex(k, el)
+		}
+	}
+}
+
+// maxListErrors bounds the answer to a request with a huge invalid list.
+const maxListErrors = 100
 
 // Struct validates v (a struct or pointer to struct). It returns nil or Errors.
 func Struct(v any, lang ...string) error {
@@ -264,6 +335,9 @@ func validateStruct(rv reflect.Value, prefix, lang string, errs *Errors) {
 			if inner.Kind() == reflect.Struct {
 				validateStruct(inner, name, lang, errs)
 			}
+		}
+		if fi.list {
+			validateList(deref(fv), rv, fi, name, lang, errs)
 		}
 	}
 }

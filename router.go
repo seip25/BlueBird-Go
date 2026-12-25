@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"path"
 	"sort"
 	"strings"
@@ -207,14 +208,14 @@ func (a *App) URL(name string, params ...any) string {
 		for i := 0; i+1 < len(params); i += 2 {
 			key := fmt.Sprint(params[i])
 			val := fmt.Sprint(params[i+1])
-			p = strings.Replace(p, "{"+key+"...}", val, 1)
-			p = strings.Replace(p, "{"+key+"}", pathEscape(val), 1)
+			parts := strings.Split(val, "/") // {path...} takes several segments
+			for i := range parts {
+				parts[i] = url.PathEscape(parts[i])
+			}
+			p = strings.Replace(p, "{"+key+"...}", strings.Join(parts, "/"), 1)
+			p = strings.Replace(p, "{"+key+"}", url.PathEscape(val), 1)
 		}
-		return p
+		return strings.TrimSuffix(p, "{$}")
 	}
 	return "/"
-}
-
-func pathEscape(s string) string {
-	return strings.NewReplacer("/", "%2F", "?", "%3F", "#", "%23", " ", "%20").Replace(s)
 }

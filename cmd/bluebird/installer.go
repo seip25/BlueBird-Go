@@ -1,12 +1,15 @@
 package main
 
 import (
+	"crypto/sha1"
 	"fmt"
+	"html"
 	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 )
 
@@ -66,7 +69,11 @@ func buildWindowsInstaller(spec installerSpec) (*installerResult, error) {
 
 	absOut, _ := filepath.Abs(filepath.Join(spec.OutDir, fmt.Sprintf("%s-%s-setup-%s.exe", spec.Name, spec.Version, spec.GOARCH)))
 	nsiPath := filepath.Join(stageDir, spec.Name+".nsi")
-	nsi := fmt.Sprintf(`!include "MUI2.nsh"
+	nsi := fmt.Sprintf(`Unicode true
+!include "MUI2.nsh"
+!define APP_NAME "%s"
+!define APP_VERSION "%s"
+!define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\%s"
 Name "%s"
 OutFile "%s"
 InstallDir "$LOCALAPPDATA\%s"
@@ -85,6 +92,14 @@ Section "Install"
   CreateShortcut "$SMPROGRAMS\%s\%s.lnk" "$INSTDIR\%s"
   CreateShortcut "$DESKTOP\%s.lnk" "$INSTDIR\%s"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
+  ; "Add or remove programs"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "${APP_NAME}"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${APP_VERSION}"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "Publisher" "${APP_NAME}"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "InstallLocation" "$INSTDIR"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
+  WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoModify" 1
+  WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoRepair" 1
 SectionEnd
 
 Section "Uninstall"
@@ -94,8 +109,9 @@ Section "Uninstall"
   Delete "$INSTDIR\%s"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
+  DeleteRegKey HKCU "${UNINSTALL_KEY}"
 SectionEnd
-`, spec.Name, absOut, spec.Name, exeName,
+`, spec.Name, spec.Version, spec.Name, spec.Name, absOut, spec.Name, exeName,
 		spec.Name, spec.Name, spec.Name, exeName,
 		spec.Name, exeName,
 		spec.Name, spec.Name, spec.Name, spec.Name, exeName)
@@ -107,7 +123,9 @@ SectionEnd
 	wxsPath := filepath.Join(stageDir, spec.Name+".wxs")
 	wxs := fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
-  <Package Name="%s" Manufacturer="%s" Version="%s" UpgradeCode="B10E814D-0000-4000-8000-000000000001" Scope="perUser">
+  <Package Name="%s" Manufacturer="%s" Version="%s" UpgradeCode="%s" Scope="perUser">
+    <MajorUpgrade DowngradeErrorMessage="A newer version is already installed." />
+    <MediaTemplate EmbedCab="yes" />
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="INSTALLFOLDER" Name="%s">
         <Component Id="MainExe" Guid="*">
@@ -117,7 +135,7 @@ SectionEnd
     </StandardDirectory>
   </Package>
 </Wix>
-`, spec.Name, spec.Name, normalizeMSIversion(spec.Version), spec.Name, exeName)
+`, html.EscapeString(spec.Name), html.EscapeString(spec.Name), normalizeMSIversion(spec.Version), upgradeCode(spec.Name), html.EscapeString(spec.Name), html.EscapeString(exeName))
 	if err := os.WriteFile(wxsPath, []byte(wxs), 0o644); err != nil {
 		return nil, err
 	}
@@ -170,7 +188,7 @@ func buildMacOSInstaller(spec installerSpec) (*installerResult, error) {
   <true/>
 </dict>
 </plist>
-`, appTitle, appTitle, strings.ToLower(spec.Name), spec.Version, spec.Version, spec.Name)
+`, html.EscapeString(appTitle), html.EscapeString(appTitle), bundleID(spec.Name), html.EscapeString(spec.Version), html.EscapeString(spec.Version), html.EscapeString(spec.Name))
 	if err := os.WriteFile(filepath.Join(appBundle, "Contents", "Info.plist"), []byte(plist), 0o644); err != nil {
 		return nil, err
 	}
@@ -229,6 +247,9 @@ Terminal=false
 	outAppImage := filepath.Join(spec.OutDir, fmt.Sprintf("%s-%s-%s.AppImage", spec.Name, spec.Version, spec.GOARCH))
 	if tool, err := exec.LookPath("appimagetool"); err == nil && runtime.GOOS == "linux" {
 		cmd := exec.Command(tool, appDir, outAppImage)
+		if arch := appImageArch[spec.GOARCH]; arch != "" { // it cannot guess the one of a cross build
+			cmd.Env = append(os.Environ(), "ARCH="+arch)
+		}
 		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 		if err := cmd.Run(); err != nil {
 			return nil, fmt.Errorf("appimagetool failed: %w", err)
@@ -258,14 +279,39 @@ func copyInstallerFile(src, dst string, mode os.FileMode) error {
 	return out.Close()
 }
 
+var appImageArch = map[string]string{"amd64": "x86_64", "arm64": "aarch64", "arm": "armhf", "386": "i686"}
+
+// upgradeCode identifies the application for Windows Installer: the same for
+// every version of it and different for each application (UUID v5 of the name).
+// With a shared code, installing one application would remove the others.
+func upgradeCode(name string) string {
+	sum := sha1.Sum([]byte("bluebird-go/desktop/" + name))
+	b := sum[:16]
+	b[6] = b[6]&0x0f | 0x50
+	b[8] = b[8]&0x3f | 0x80
+	return strings.ToUpper(fmt.Sprintf("%x-%x-%x-%x-%x", b[:4], b[4:6], b[6:8], b[8:10], b[10:]))
+}
+
+// bundleID is the CFBundleIdentifier, which allows letters, digits, "-" and ".".
+func bundleID(name string) string {
+	return "com.bluebird." + strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-' || r == '.' {
+			return r
+		}
+		return '-'
+	}, strings.ToLower(name))
+}
+
 func normalizeMSIversion(v string) string {
 	v = strings.TrimPrefix(strings.TrimSpace(v), "v")
 	if i := strings.IndexAny(v, "-+"); i >= 0 {
 		v = v[:i]
 	}
-	parts := strings.Split(v, ".")
-	for len(parts) < 3 {
-		parts = append(parts, "0")
+	parts := append(strings.Split(v, "."), "0", "0")[:3]
+	for i, p := range parts {
+		if _, err := strconv.ParseUint(p, 10, 16); err != nil {
+			parts[i] = "0"
+		}
 	}
-	return strings.Join(parts[:3], ".")
+	return strings.Join(parts, ".")
 }

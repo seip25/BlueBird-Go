@@ -19,6 +19,7 @@ package render
 
 import (
 	"bytes"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -325,15 +326,20 @@ func (e *Engine) Render(w http.ResponseWriter, r *http.Request, name string, dat
 	if h.Get("Content-Type") == "" {
 		h.Set("Content-Type", "text/html; charset=utf-8")
 	}
-	h.Add("Vary", "X-BB-Partial")
+	h.Add("Vary", "X-BB-Partial, X-BB-Layout")
 	if page.partial {
 		h.Set("X-BB-Partial", "1")
 	}
 	if page.Layout != "" {
 		h.Set("X-BB-Layout", page.Layout)
 	}
-	if e.cfg.Debug {
+	switch cc := h.Get("Cache-Control"); {
+	case e.cfg.Debug:
 		h.Set("Cache-Control", "no-store")
+	case page.private && (cc == "" || strings.Contains(strings.ToLower(cc), "public")):
+		// The page of a logged-in user must not end in a CDN or proxy, not even
+		// when a middleware marked the route as public.
+		h.Set("Cache-Control", "private, no-cache")
 	}
 	status := page.Status
 	if status == 0 {
@@ -384,6 +390,7 @@ func (e *Engine) render(r *http.Request, name string, data map[string]any, opts 
 	partial := r != nil && r.Header.Get("X-BB-Partial") == "1" && page.Layout != "" &&
 		r.Header.Get("X-BB-Layout") == page.Layout
 	page.partial = partial
+	page.private = view.Auth()
 	entry := "content"
 	switch {
 	case partial:
@@ -404,8 +411,22 @@ func (e *Engine) render(r *http.Request, name string, data map[string]any, opts 
 	if e.cfg.Debug && !partial && (page.Layout != "" || c.fullPage) {
 		out = injectBeforeBody(out, devReloadScript(e.cfg.DevReloadPath))
 	}
+	nonce, _ := view["CSPNonce"].(string)
+	if nonce != "" {
+		nonce = ` nonce="` + template.HTMLEscapeString(nonce) + `"`
+	}
+	out = bytes.ReplaceAll(out, []byte(nonceMark), []byte(nonce))
 	return append([]byte(nil), out...), page, nil
 }
+
+// nonceMark stands in the tags written by the template functions ({{ bluebird }},
+// {{ tailwind }}, {{ script }}) for the nonce of the request. Functions do not
+// know the request; the random part keeps page contents from imitating it.
+var nonceMark = func() string {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	return ` nonce="bb-` + hex.EncodeToString(b) + `"`
+}()
 
 func injectBeforeBody(html []byte, snippet string) []byte {
 	idx := bytes.LastIndex(bytes.ToLower(html), []byte("</body>"))
@@ -462,7 +483,7 @@ func (e *Engine) RenderError(w http.ResponseWriter, r *http.Request, d ErrorData
 }
 
 func devReloadScript(endpoint string) string {
-	return `<script>(function(){if(window.__bbDevReload||!window.EventSource)return;window.__bbDevReload=true;var boot=null,es=null,t=null;` +
+	return `<script` + nonceMark + `>(function(){if(window.__bbDevReload||!window.EventSource)return;window.__bbDevReload=true;var boot=null,es=null,t=null;` +
 		`function c(){if(es){try{es.close()}catch(e){}es=null}}function go(){c();es=new EventSource(` + jsString(endpoint) + `);` +
 		`es.onmessage=function(ev){try{var d=JSON.parse(ev.data);if(d.type==="reload"){c();location.reload();return}` +
 		`if(d.type==="connected"){if(boot===null)boot=d.bootId;else if(boot!==d.bootId){c();location.reload()}}}catch(e){}};` +

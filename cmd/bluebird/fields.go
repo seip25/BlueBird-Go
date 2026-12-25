@@ -17,7 +17,7 @@ import (
 )
 
 // fieldsHelp documents the syntax of --fields.
-const fieldsHelp = "name:string,sku:string!,price:float,due:date?,active:bool=true  (! unique, ? nullable, =default; types: string, text, email, url, int, float, bool, date, datetime)"
+const fieldsHelp = "name:string,sku:string!,price:float,due:date?,active:bool=true  (! unique, ? nullable, =default; types: string, text, email, url, int, float, bool, date, datetime, ref = another model: category:ref, author:ref:User?)"
 
 // modelFieldSpec is a column of a generated model and everything the stubs need
 // to write its struct field, form control and table column.
@@ -31,6 +31,15 @@ type modelFieldSpec struct {
 	Nullable bool
 	Unique   bool
 	Default  string
+	Ref      *relatedModel // of the kind ref
+}
+
+// relatedModel is the model that a ref field points to.
+type relatedModel struct {
+	Type  string // Category
+	Table string // categories
+	UUID  bool
+	Label string // Go field shown in the lists: Name
 }
 
 func defaultFields() []modelFieldSpec {
@@ -45,6 +54,7 @@ var kindAliases = map[string]string{
 	"int": "int", "integer": "int", "int64": "int", "bigint": "int",
 	"float": "float", "float64": "float", "decimal": "float", "number": "float",
 	"bool": "bool", "boolean": "bool",
+	"ref":  "ref",
 	"date": "date", "datetime": "datetime", "time": "datetime", "timestamp": "datetime",
 }
 
@@ -71,11 +81,29 @@ func parseFieldSpecs(raw string) ([]modelFieldSpec, error) {
 		}
 		base := strings.TrimRight(typ, "?!")
 		marks := typ[len(base):]
+		base, target, hasTarget := strings.Cut(base, ":")
 		kind, ok := kindAliases[strings.ToLower(base)]
 		if !ok {
-			return nil, fmt.Errorf("field %s: unknown type %q (use string, text, email, url, int, float, bool, date or datetime)", name, base)
+			return nil, fmt.Errorf("field %s: unknown type %q (use string, text, email, url, int, float, bool, date, datetime or ref)", name, base)
 		}
-		f := newField(model.Pascal(name), kind)
+		if hasTarget && (kind != "ref" || target == "") {
+			return nil, fmt.Errorf("field %s: unknown type %q (syntax: %s)", name, typ, fieldsHelp)
+		}
+		var f modelFieldSpec
+		if kind == "ref" {
+			name = strings.TrimSuffix(validate.Snake(model.Pascal(name)), "_id")
+			if target == "" {
+				target = name
+			}
+			ref, err := findRelated(func(m relatedModel) bool { return m.Type == model.Pascal(target) })
+			if err != nil {
+				return nil, fmt.Errorf("field %s: %w", name, err)
+			}
+			f = refField(newField(model.Pascal(name)+"ID", "ref"), ref)
+			f.Label = humanize(name)
+		} else {
+			f = newField(model.Pascal(name), kind)
+		}
 		f.Nullable, f.Unique = strings.Contains(marks, "?"), strings.Contains(marks, "!")
 		if f.Nullable {
 			f.GoType = "*" + f.GoType
@@ -132,6 +160,7 @@ func checkDefault(kind, def string) (err error) {
 func (f modelFieldSpec) IsText() bool {
 	return f.Kind == "string" || f.Kind == "text" || f.Kind == "email" || f.Kind == "url"
 }
+func (f modelFieldSpec) IsRef() bool      { return f.Kind == "ref" }
 func (f modelFieldSpec) IsTime() bool     { return f.Kind == "date" || f.Kind == "datetime" }
 func (f modelFieldSpec) IsNumber() bool   { return f.Kind == "int" || f.Kind == "float" }
 func (f modelFieldSpec) IsBool() bool     { return f.Kind == "bool" }
@@ -139,7 +168,7 @@ func (f modelFieldSpec) IsTextarea() bool { return f.Kind == "text" }
 
 // Required: an empty text or date is an error. 0 and false are valid values.
 func (f modelFieldSpec) Required() bool {
-	return !f.Nullable && (f.IsTime() || f.IsText() && f.Kind != "text")
+	return !f.Nullable && (f.IsTime() || f.IsRef() || f.IsText() && f.Kind != "text")
 }
 
 // InputType is the type attribute of the HTML input.
@@ -184,6 +213,12 @@ func (f modelFieldSpec) ModelTag() string {
 	}
 	if f.Unique {
 		db += ",unique"
+	}
+	if f.IsRef() {
+		if f.Ref.UUID {
+			db += ",size:36"
+		}
+		db += ",references:" + f.Ref.Table
 	}
 	if f.Default != "" {
 		db += ",default:" + f.Default
@@ -236,6 +271,17 @@ func (d tplData) HasTime() bool {
 	return false
 }
 
+// Refs are the fields that point to other models.
+func (d tplData) Refs() []modelFieldSpec {
+	var out []modelFieldSpec
+	for _, f := range d.Fields {
+		if f.IsRef() {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
 // NewItem is the literal of an empty record with its defaults.
 func (d tplData) NewItem() string {
 	var vals []string
@@ -280,7 +326,7 @@ func (d tplData) Sortable() string {
 func (d tplData) Filterable() string {
 	var out []string
 	for _, f := range d.Fields {
-		if f.IsBool() || f.Unique {
+		if f.IsBool() || f.IsRef() || f.Unique {
 			out = append(out, f.Column)
 		}
 	}
@@ -372,6 +418,17 @@ func modelFields(src []byte, typ string) (fields []modelFieldSpec, uuid bool, er
 		case kind == "string" && strings.Contains(rules, ",url,"):
 			kind = "url"
 		}
+		var ref *relatedModel
+		for _, o := range opts[1:] {
+			key, val, _ := strings.Cut(o, ":")
+			if key != "references" && key != "ref" && key != "fk" {
+				continue
+			}
+			table, column, _ := strings.Cut(val, ".")
+			if m, err := findRelated(func(m relatedModel) bool { return m.Table == table }); err == nil && (column == "" || column == "id") && goType == refGoType(m) {
+				ref = &m
+			}
+		}
 		for _, n := range sf.Names {
 			if !n.IsExported() {
 				continue
@@ -380,6 +437,9 @@ func modelFields(src []byte, typ string) (fields []modelFieldSpec, uuid bool, er
 			f.GoType, f.Nullable, f.Unique = goType, nullable, has("unique")
 			if nullable {
 				f.GoType = "*" + goType
+			}
+			if ref != nil {
+				f.Kind, f.Ref = "ref", ref
 			}
 			if opts[0] != "" {
 				f.Column = opts[0]
@@ -421,4 +481,98 @@ func typeName(e ast.Expr) (name string, pointer bool) {
 		}
 	}
 	return "", false
+}
+
+// ─── relations ───────────────────────────────────────────────────────────────
+
+func refGoType(m relatedModel) string {
+	if m.UUID {
+		return "string"
+	}
+	return "int64"
+}
+
+func refField(f modelFieldSpec, m relatedModel) modelFieldSpec {
+	f.GoType, f.Ref = refGoType(m), &m
+	return f
+}
+
+// Label fields, by preference; otherwise the first text of the model.
+var labelFields = []string{"Name", "Title", "Label", "Email"}
+
+// findRelated looks for a model of app/models.
+func findRelated(match func(relatedModel) bool) (relatedModel, error) {
+	files, _ := filepath.Glob(filepath.Join("app", "models", "*.go"))
+	var known []string
+	for _, name := range files {
+		file, err := parser.ParseFile(token.NewFileSet(), name, nil, 0)
+		if err != nil {
+			return relatedModel{}, err
+		}
+		for _, decl := range file.Decls {
+			gd, ok := decl.(*ast.GenDecl)
+			if !ok || gd.Tok != token.TYPE {
+				continue
+			}
+			for _, spec := range gd.Specs {
+				ts := spec.(*ast.TypeSpec)
+				st, ok := ts.Type.(*ast.StructType)
+				if !ok || !ts.Name.IsExported() {
+					continue
+				}
+				m, ok := describeModel(ts.Name.Name, st)
+				if !ok {
+					continue
+				}
+				if match(m) {
+					return m, nil
+				}
+				known = append(known, m.Type)
+			}
+		}
+	}
+	return relatedModel{}, fmt.Errorf("the related model is not in app/models (found: %s): create it first with `bluebird make:model`", strings.Join(known, ", "))
+}
+
+// describeModel reports false for the structs without model.Base or model.UUIDBase.
+func describeModel(typ string, st *ast.StructType) (relatedModel, bool) {
+	m := relatedModel{Type: typ, Table: model.Plural(validate.Snake(typ))}
+	isModel := false
+	texts := map[string]bool{}
+	first := ""
+	for _, sf := range st.Fields.List {
+		goType, pointer := typeName(sf.Type)
+		if len(sf.Names) == 0 {
+			m.UUID = m.UUID || goType == "model.UUIDBase"
+			isModel = isModel || goType == "model.UUIDBase" || goType == "model.Base"
+			continue
+		}
+		tag := ""
+		if sf.Tag != nil {
+			tag, _ = strconv.Unquote(sf.Tag.Value)
+		}
+		db := "," + reflect.StructTag(tag).Get("db") + ","
+		if goType != "string" || pointer || strings.HasPrefix(db, ",-,") || strings.Contains(db, ",hidden,") || strings.Contains(db, ",hash,") {
+			continue
+		}
+		for _, n := range sf.Names {
+			if n.IsExported() {
+				texts[n.Name] = true
+				if first == "" {
+					first = n.Name
+				}
+			}
+		}
+	}
+	m.Label = first
+	for _, name := range labelFields {
+		if texts[name] {
+			m.Label = name
+			break
+		}
+	}
+	if m.Label == "" {
+		m.Label = "ID"
+	}
+	return m, isModel
 }

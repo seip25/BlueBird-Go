@@ -1,15 +1,25 @@
 package handlers
 
 import (
+	[[- if .Refs]]
+	"errors"
+	[[- if ne .Mode "api"]]
+	"log/slog"
+	[[- end]]
+	[[- end]]
 	[[- if .HasTime]]
 	"time"
-	[[end]]
+	[[- end]]
+
 	bluebird "github.com/seip25/bluebird-go"
 	"github.com/seip25/bluebird-go/model"
 	[[- if ne .Mode "api"]]
 	"github.com/seip25/bluebird-go/render"
 	[[- end]]
 	"github.com/seip25/bluebird-go/table"
+	[[- if .Refs]]
+	"github.com/seip25/bluebird-go/validate"
+	[[- end]]
 
 	"[[.Module]]/app/models"
 )
@@ -27,6 +37,51 @@ func (in [[.Var]]Input) apply(item *models.[[.Type]]) {
 	[[- end]]
 }
 
+[[if .Refs]]
+// checkRelated reports the related records that do not exist as form errors.
+func (in [[.Var]]Input) checkRelated(c *bluebird.Ctx) error {
+	[[- range .Refs]]
+	[[- if .Nullable]]
+	if in.[[.Name]] != nil {
+		if _, err := model.Find[models.[[.Ref.Type]]](c, *in.[[.Name]]); errors.Is(err, model.ErrNotFound) {
+			return validate.New("[[.JSONName]]", "Elegí una opción de la lista")
+		} else if err != nil {
+			return err
+		}
+	}
+	[[- else]]
+	if _, err := model.Find[models.[[.Ref.Type]]](c, in.[[.Name]]); errors.Is(err, model.ErrNotFound) {
+		return validate.New("[[.JSONName]]", "Elegí una opción de la lista")
+	} else if err != nil {
+		return err
+	}
+	[[- end]]
+	[[- end]]
+	return nil
+}
+[[- if ne .Mode "api"]]
+
+// [[.Var]]Options are the choices of the selects of the form, by field.
+func [[.Var]]Options(c *bluebird.Ctx) bluebird.M {
+	out := bluebird.M{}
+	[[- range .Refs]]
+	{
+		// For thousands of records, replace the select with a search.
+		items, err := model.Query[models.[[.Ref.Type]]](c).OrderBy("id", "desc").Limit(500).All()
+		if err != nil {
+			slog.Error("[[$.Var]]Options", "field", "[[.JSONName]]", "error", err)
+		}
+		list := []bluebird.M{}
+		for _, item := range items {
+			list = append(list, bluebird.M{"value": item.ID, "label": item.[[.Ref.Label]]})
+		}
+		out["[[.JSONName]]"] = list
+	}
+	[[- end]]
+	return out
+}
+[[- end]]
+[[end]]
 // [[.Plural]]List is the JSON API: /api/[[.Table]]?q=&page=&limit=&sort=&dir=
 func [[.Plural]]List(c *bluebird.Ctx) error {
 	q := table.Parse(c.QueryValues(), table.Options{
@@ -63,7 +118,7 @@ func [[.Plural]]Index(c *bluebird.Ctx) error {
 
 // [[.Plural]]New renders the empty React form.
 func [[.Plural]]New(c *bluebird.Ctx) error {
-	return c.React("[[.Plural]]/Form", bluebird.M{"item": [[.NewItem]], "isEdit": false}, render.Title("Nuevo [[.Type]]"))
+	return c.React("[[.Plural]]/Form", bluebird.M{"item": [[.NewItem]], "isEdit": false[[- if .Refs]], "options": [[.Var]]Options(c)[[end]]}, render.Title("Nuevo [[.Type]]"))
 }
 
 // [[.Plural]]Edit renders the React form with the record.
@@ -72,7 +127,7 @@ func [[.Plural]]Edit(c *bluebird.Ctx) error {
 	if err != nil {
 		return err
 	}
-	return c.React("[[.Plural]]/Form", bluebird.M{"item": item, "isEdit": true}, render.Title("Editar [[.Type]]"))
+	return c.React("[[.Plural]]/Form", bluebird.M{"item": item, "isEdit": true[[- if .Refs]], "options": [[.Var]]Options(c)[[end]]}, render.Title("Editar [[.Type]]"))
 }
 [[else]]
 // [[.Plural]]Index shows the table (data from [[.Plural]]List).
@@ -82,7 +137,7 @@ func [[.Plural]]Index(c *bluebird.Ctx) error {
 
 // [[.Plural]]New shows the empty form.
 func [[.Plural]]New(c *bluebird.Ctx) error {
-	return c.Render("[[.Table]]/form", bluebird.M{"item": [[.NewItem]], "action": "/[[.Table]]"}, render.Title("Nuevo"))
+	return c.Render("[[.Table]]/form", bluebird.M{"item": [[.NewItem]], "action": "/[[.Table]]"[[- if .Refs]], "options": [[.Var]]Options(c)[[end]]}, render.Title("Nuevo"))
 }
 
 // [[.Plural]]Edit shows the form with the record (404 if it does not exist).
@@ -91,17 +146,22 @@ func [[.Plural]]Edit(c *bluebird.Ctx) error {
 	if err != nil {
 		return err
 	}
-	return c.Render("[[.Table]]/form", bluebird.M{"item": item, "action": c.Path()[:len(c.Path())-len("/edit")]}, render.Title("Editar"))
+	return c.Render("[[.Table]]/form", bluebird.M{"item": item, "action": c.Path()[:len(c.Path())-len("/edit")][[- if .Refs]], "options": [[.Var]]Options(c)[[end]]}, render.Title("Editar"))
 }
 [[end]]
 // [[.Plural]]Store creates a record.
 func [[.Plural]]Store(c *bluebird.Ctx) error {
 	in, err := bluebird.Bind[ [[.Var]]Input ](c)
+	[[- if .Refs]]
+	if err == nil {
+		err = in.checkRelated(c)
+	}
+	[[- end]]
 	[[- if eq .Mode "html"]]
 	var item models.[[.Type]]
 	in.apply(&item)
 	if err != nil {
-		return c.FormError("[[.Table]]/form", err, bluebird.M{"item": item, "action": "/[[.Table]]"})
+		return c.FormError("[[.Table]]/form", err, bluebird.M{"item": item, "action": "/[[.Table]]"[[- if .Refs]], "options": [[.Var]]Options(c)[[end]]})
 	}
 	[[- else]]
 	if err != nil {
@@ -128,10 +188,15 @@ func [[.Plural]]Update(c *bluebird.Ctx) error {
 		return err
 	}
 	in, err := bluebird.Bind[ [[.Var]]Input ](c)
+	[[- if .Refs]]
+	if err == nil {
+		err = in.checkRelated(c)
+	}
+	[[- end]]
 	[[- if eq .Mode "html"]]
 	in.apply(&item)
 	if err != nil {
-		return c.FormError("[[.Table]]/form", err, bluebird.M{"item": item, "action": c.Path()})
+		return c.FormError("[[.Table]]/form", err, bluebird.M{"item": item, "action": c.Path()[[- if .Refs]], "options": [[.Var]]Options(c)[[end]]})
 	}
 	[[- else]]
 	if err != nil {

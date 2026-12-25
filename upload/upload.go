@@ -263,7 +263,6 @@ func Delete(rel string) error {
 // Handler serves the upload root safely (mounted by the App at UPLOAD_URL).
 func Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		fs := http.FileServerFS(os.DirFS(Root())) // resolved per request (desktop data dir)
 		if strings.HasSuffix(r.URL.Path, "/") || strings.Contains(r.URL.Path, "..") {
 			http.NotFound(w, r)
 			return
@@ -278,7 +277,16 @@ func Handler() http.Handler {
 		default:
 			h.Set("Content-Disposition", "attachment")
 		}
-		fs.ServeHTTP(w, r)
+		// Resolved per request (desktop data dir). os.Root does not follow links
+		// that leave the directory.
+		root, err := os.OpenRoot(Root())
+		if err != nil {
+			h.Del("Cache-Control")
+			http.NotFound(w, r)
+			return
+		}
+		defer root.Close()
+		http.FileServerFS(root.FS()).ServeHTTP(w, r)
 	})
 }
 
