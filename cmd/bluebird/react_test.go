@@ -47,6 +47,15 @@ func TestReactInitTypesRoutesAndUI(t *testing.T) {
 		t.Fatalf("unexpected tsconfig.json:\n%s", string(tsCfg))
 	}
 
+	client := filepath.Join("resources", "react", "client", "bluebird.tsx")
+	_ = os.WriteFile(client, []byte("old"), 0o644)
+	if err := cmdReactInit([]string{"--client"}); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(client); !strings.Contains(string(b), "export function useForm") {
+		t.Fatal("--client did not update the module")
+	}
+
 	// 2. react types from Go struct (including model.Base and model.UUIDBase)
 	modelSrc := `package models
 import (

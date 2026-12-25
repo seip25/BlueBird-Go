@@ -27,8 +27,17 @@ func cmdReactInit(args []string) error {
 	useJS := fset.Bool("js", false, "scaffold JavaScript (.jsx) instead of TypeScript (.tsx)")
 	doInstall := fset.Bool("install", false, "run npm install after scaffolding")
 	force := fset.Bool("force", false, "overwrite existing files")
+	onlyClient := fset.Bool("client", false, "only update resources/react/client (the @bluebird module)")
 	if err := fset.Parse(args); err != nil {
 		return err
+	}
+	if *onlyClient {
+		file := filepath.Join("resources", "react", "client", "bluebird.")
+		_, err := os.Stat(file + "jsx")
+		if js := err == nil; js {
+			return writeFile(file+"jsx", []byte(reactClientCode(false)), true)
+		}
+		return writeFile(file+"tsx", []byte(reactClientCode(true)), true)
 	}
 
 	name := projectName()

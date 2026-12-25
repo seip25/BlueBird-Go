@@ -77,7 +77,7 @@ func init() {
 		"make:page":       {"Create a page: make:page about", cmdMakePage},
 		"make:crud":       {"Create model + handlers + pages + routes: make:crud Product [--fields name:string!,price:float=0,notes:text?] [--api] [--react] [--yes]", cmdMakeCrud},
 		"make:ui":         {"Copy UI components to resources/views/components/ui [names…] [--force]", cmdMakeUI},
-		"react:init":      {"Initialize React + Vite + TypeScript hybrid stack [--js] [--install]", cmdReactInit},
+		"react:init":      {"Initialize React + Vite + TypeScript hybrid stack [--js] [--install] [--client: only update the @bluebird module]", cmdReactInit},
 		"react:dev":       {"Run Vite HMR and bluebird dev in parallel", cmdReactDev},
 		"react:build":     {"Build React bundle to public/build for //go:embed", cmdReactBuild},
 		"react:types":     {"Generate resources/react/types/bluebird.ts from Go structs", cmdReactTypes},
