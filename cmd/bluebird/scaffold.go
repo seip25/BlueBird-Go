@@ -669,7 +669,7 @@ func cmdMakeLayout(args []string) error {
 func cmdMakeAuth(args []string) error {
 	fset := flag.NewFlagSet("make:auth", flag.ContinueOnError)
 	force := fset.Bool("force", false, "overwrite existing auth files")
-	useReact := fset.Bool("react", false, "also generate React auth + 2FA pages in resources/react/pages/Auth/")
+	useReact := fset.Bool("react", false, "use React pages (resources/react/pages/Auth/) for login, register and 2FA")
 	yes := fset.Bool("yes", false, "skip interactive prompts")
 	fset.BoolVar(yes, "y", false, "skip interactive prompts")
 	if err := fset.Parse(args); err != nil {
@@ -683,6 +683,12 @@ func cmdMakeAuth(args []string) error {
 		return err
 	}
 	d := tplData{Module: mod, Name: projectName()}
+	if *useReact {
+		d.Mode = "react"
+		if old, err := os.ReadFile(filepath.Join("app", "handlers", "auth.go")); err == nil && !*force && !bytes.Contains(old, []byte(`c.React("Auth/Login"`)) {
+			fmt.Println("! app/handlers/auth.go exists and renders HTML pages: use --force to replace it with the React version")
+		}
+	}
 	files := map[string]string{
 		"skeleton/app/models/user.go.tmpl":                            filepath.Join("app", "models", "user.go"),
 		"skeleton/app/handlers/auth.go.tmpl":                          filepath.Join("app", "handlers", "auth.go"),
@@ -742,7 +748,7 @@ func cmdMakeAuth(args []string) error {
 func cmdMakeAdmin(args []string) error {
 	fset := flag.NewFlagSet("make:admin", flag.ContinueOnError)
 	force := fset.Bool("force", false, "overwrite existing files")
-	useReact := fset.Bool("react", false, "also generate React admin dashboard page")
+	useReact := fset.Bool("react", false, "also write a React page (Admin/Dashboard.tsx) to start your own dashboard")
 	no2FA := fset.Bool("no-2fa", false, "disable mandatory Google Authenticator 2FA on /admin")
 	yes := fset.Bool("yes", false, "skip interactive prompts")
 	fset.BoolVar(yes, "y", false, "skip interactive prompts")

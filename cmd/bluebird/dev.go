@@ -300,7 +300,7 @@ func cmdBuild(args []string) error {
 		case "--desktop":
 			desktopBuild = true
 		case "--installer":
-			installer = true
+			installer, desktopBuild = true, true // only desktop applications have one
 		case "--version":
 			i++
 			version = argAt(args, i)
@@ -335,6 +335,11 @@ func cmdBuild(args []string) error {
 			}
 		}
 	}
+	if hasReactProject() {
+		if _, err := os.Stat(filepath.Join("public", "build", "manifest.json")); err != nil {
+			fmt.Println("! public/build has no React bundle: run `bluebird react:build` first")
+		}
+	}
 	for _, t := range targets {
 		osName, arch, _ := strings.Cut(t, "/")
 		file := filepath.Join(out, fmt.Sprintf("%s-%s-%s", name, osName, arch))
@@ -360,7 +365,7 @@ func cmdBuild(args []string) error {
 		if st, err := os.Stat(file); err == nil {
 			fmt.Printf("✓ %s (%.1f MB)\n", file, float64(st.Size())/(1<<20))
 		}
-		if desktopBuild && installer {
+		if installer {
 			res, err := buildDesktopInstaller(installerSpec{
 				Name:    name,
 				Version: version,

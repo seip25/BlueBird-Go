@@ -88,6 +88,7 @@ export default function [[.Plural]]Form({ item = {}, isEdit = false }: { item?: 
         </div>
         [[- end]]
         [[- end]]
+        {form.message && Object.keys(form.errors).length === 0 && <p role="alert" className="text-sm text-destructive">{form.message}</p>}
         <div className="flex justify-end gap-2">
           <Link href="/[[.Table]]" className="inline-flex h-9 items-center rounded-md border border-border px-4 text-sm">Cancelar</Link>
           <button type="submit" disabled={form.processing} className="h-9 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground">

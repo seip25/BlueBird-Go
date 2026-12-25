@@ -27,9 +27,10 @@ func TestGeneratedApps(t *testing.T) {
 		"web":     {{"crud", "Product", "--fields", testFields}},
 		"minimal": {{"model", "Note", "--fields", "title:string,due:date?"}, {"crud", "Note"}, {"crud", "Tag", "--uuid", "--soft"}, {"auth"}, {"admin"}},
 		"api":     {{"crud", "Product", "--fields", testFields}, {"model", "Item"}},
+		"react":   {{"auth", "--react"}, {"crud", "Product", "--react", "--fields", testFields}},
 	}
 	for tpl, gens := range apps {
-		if err := cmdNew([]string{tpl, "--template", tpl, "--no-install", "--yes"}); err != nil {
+		if err := cmdNew(append([]string{tpl, "--no-install", "--yes"}, map[bool][]string{true: {"--template", "minimal", "--react"}, false: {"--template", tpl}}[tpl == "react"]...)); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.Chdir(filepath.Join(base, tpl)); err != nil {

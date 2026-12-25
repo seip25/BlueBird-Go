@@ -89,7 +89,7 @@ type passwordResetToken struct {
 
 // LoginPage shows the login form.
 func LoginPage(c *bluebird.Ctx) error {
-	return c.Render("login", bluebird.M{"from": c.Query("from")}, render.Title("auth.login"), render.NoIndex())
+	return c.[[ if eq .Mode "react" ]]React("Auth/Login"[[ else ]]Render("login"[[ end ]], bluebird.M{"from": c.Query("from")}, render.Title("auth.login"), render.NoIndex())
 }
 
 // Login checks the credentials and starts a session (or redirects to 2FA).
@@ -149,7 +149,7 @@ func TwoFactorPage(c *bluebird.Ctx) error {
 	if _, ok := readPending2FA(c); !ok {
 		return c.Redirect("/login")
 	}
-	return c.Render("two-factor", nil, render.Title("auth.2fa.title"), render.NoIndex())
+	return c.[[ if eq .Mode "react" ]]React("Auth/TwoFactor"[[ else ]]Render("two-factor"[[ end ]], nil, render.Title("auth.2fa.title"), render.NoIndex())
 }
 
 // TwoFactor verifies the TOTP or recovery code and completes login.
@@ -222,7 +222,7 @@ func TwoFactorSettings(c *bluebird.Ctx) error {
 		return err
 	}
 	if user.TOTPEnabled {
-		return c.Render("account-2fa", bluebird.M{"enabled": true}, render.Title("auth.2fa.settings"), render.NoIndex())
+		return c.[[ if eq .Mode "react" ]]React("Auth/Account2FA"[[ else ]]Render("account-2fa"[[ end ]], bluebird.M{"enabled": true}, render.Title("auth.2fa.settings"), render.NoIndex())
 	}
 	secret, err := getOrCreateSetupSecret(c, user.ID)
 	if err != nil {
@@ -233,7 +233,7 @@ func TwoFactorSettings(c *bluebird.Ctx) error {
 		return err
 	}
 	qrSVG, _ := buildSetupQRSVG(user.Email, secret)
-	return c.Render("account-2fa", bluebird.M{
+	return c.[[ if eq .Mode "react" ]]React("Auth/Account2FA"[[ else ]]Render("account-2fa"[[ end ]], bluebird.M{
 		"enabled": false,
 		"secret":  secret,
 		"qr":      template.URL(qrURI),
@@ -286,6 +286,12 @@ func EnableTwoFactor(c *bluebird.Ctx) error {
 		return err
 	}
 	clearCookie(c, twoFactorSetupCookie)
+	[[- if eq .Mode "react" ]]
+	c.W.Header().Set("Cache-Control", "no-store")
+	if c.WantsJSON() { // the React page shows them once
+		return c.JSON(bluebird.M{"success": true, "recoveryCodes": plainCodes})
+	}
+	[[- end ]]
 	return c.Render("account-2fa", bluebird.M{
 		"enabled":       true,
 		"justEnabled":   true,
@@ -323,7 +329,7 @@ func DisableTwoFactor(c *bluebird.Ctx) error {
 
 // RegisterPage shows the sign up form.
 func RegisterPage(c *bluebird.Ctx) error {
-	return c.Render("register", nil, render.Title("auth.register"), render.NoIndex())
+	return c.[[ if eq .Mode "react" ]]React("Auth/Register"[[ else ]]Render("register"[[ end ]], nil, render.Title("auth.register"), render.NoIndex())
 }
 
 // Register creates the account and logs the user in.
