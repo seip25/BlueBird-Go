@@ -2,11 +2,13 @@ package admin
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"html/template"
+	"log/slog"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -16,6 +18,7 @@ import (
 	"github.com/seip25/bluebird-go/config"
 	"github.com/seip25/bluebird-go/db"
 	"github.com/seip25/bluebird-go/otp"
+	"github.com/seip25/bluebird-go/render"
 )
 
 const (
@@ -23,12 +26,17 @@ const (
 	admin2FASetupCookie = "bb_admin_2fa_setup"
 )
 
+// Every request that checks a code counts for the account, whatever its IP, so
+// a stolen password does not leave the 6 digits open to guessing.
+const (
+	admin2FAMaxAttempts = 5
+	admin2FAWindow      = 15 * time.Minute
+)
+
 type admin2FARecord struct {
-	UserID        int64
-	Secret        string
-	Enabled       bool
-	LastStep      int64
-	RecoveryCodes string
+	otp.State
+	UserID  int64
+	Enabled bool
 }
 
 type admin2FASetupToken struct {
@@ -60,7 +68,17 @@ func ensureAdmin2FATable(ctx context.Context, d *db.DB) error {
 		recovery_codes TEXT NOT NULL DEFAULT '',
 		updated_at TEXT NOT NULL DEFAULT ''
 	)`
-	if d.Dialect() == db.Postgres {
+	switch d.Dialect() {
+	case db.MySQL: // TEXT columns cannot have a default
+		ddl = `CREATE TABLE IF NOT EXISTS bb_admin_2fa (
+			user_id BIGINT PRIMARY KEY,
+			totp_secret VARCHAR(512) NOT NULL DEFAULT '',
+			totp_enabled TINYINT(1) NOT NULL DEFAULT 0,
+			totp_last_step BIGINT NOT NULL DEFAULT 0,
+			recovery_codes VARCHAR(2048) NOT NULL DEFAULT '',
+			updated_at VARCHAR(40) NOT NULL DEFAULT ''
+		)`
+	case db.Postgres:
 		ddl = `CREATE TABLE IF NOT EXISTS bb_admin_2fa (
 			user_id BIGINT PRIMARY KEY,
 			totp_secret TEXT NOT NULL DEFAULT '',
@@ -90,11 +108,13 @@ func (p *Panel) loadAdmin2FA(ctx context.Context, uid int64) (*admin2FARecord, e
 		return nil, err
 	}
 	return &admin2FARecord{
-		UserID:        uid,
-		Secret:        fmt.Sprint(row["totp_secret"]),
-		Enabled:       isTruthy(row["totp_enabled"]),
-		LastStep:      toInt64(row["totp_last_step"]),
-		RecoveryCodes: fmt.Sprint(row["recovery_codes"]),
+		UserID:  uid,
+		Enabled: isTruthy(row["totp_enabled"]),
+		State: otp.State{
+			Secret:   fmt.Sprint(row["totp_secret"]),
+			LastStep: toInt64(row["totp_last_step"]),
+			Recovery: fmt.Sprint(row["recovery_codes"]),
+		},
 	}, nil
 }
 
@@ -103,32 +123,55 @@ func (p *Panel) saveAdmin2FA(ctx context.Context, rec *admin2FARecord) error {
 	if err := ensureAdmin2FATable(ctx, d); err != nil {
 		return err
 	}
-	now := time.Now().UTC().Format(time.RFC3339)
-	enabled := 0
-	if rec.Enabled {
-		enabled = 1
-	}
-	_, err := d.Exec(ctx, `DELETE FROM bb_admin_2fa WHERE user_id = ?`, rec.UserID)
-	if err != nil {
+	return d.Tx(ctx, func(ctx context.Context) error {
+		if _, err := d.Exec(ctx, `DELETE FROM bb_admin_2fa WHERE user_id = ?`, rec.UserID); err != nil {
+			return err
+		}
+		if !rec.Enabled {
+			return nil
+		}
+		var enabled any = 1
+		if d.Dialect() == db.Postgres {
+			enabled = true
+		}
+		_, err := d.Exec(ctx,
+			`INSERT INTO bb_admin_2fa (user_id, totp_secret, totp_enabled, totp_last_step, recovery_codes, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
+			rec.UserID, rec.Secret, enabled, rec.LastStep, rec.Recovery, time.Now().UTC().Format(time.RFC3339))
 		return err
+	})
+}
+
+// check2FACode verifies a TOTP or recovery code and consumes it. It returns a
+// 429 error when the account has too many attempts, from any IP.
+func (p *Panel) check2FACode(c *bluebird.Ctx, rec *admin2FARecord, code string) (bool, error) {
+	key := strconv.FormatInt(rec.UserID, 10)
+	if err := c.Throttle(p.attempts, key); err != nil {
+		return false, err
 	}
-	if d.Dialect() == db.Postgres {
-		_, err = d.Exec(ctx,
-			`INSERT INTO bb_admin_2fa (user_id, totp_secret, totp_enabled, totp_last_step, recovery_codes, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
-			rec.UserID, rec.Secret, rec.Enabled, rec.LastStep, rec.RecoveryCodes, now)
-	} else {
-		_, err = d.Exec(ctx,
-			`INSERT INTO bb_admin_2fa (user_id, totp_secret, totp_enabled, totp_last_step, recovery_codes, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
-			rec.UserID, rec.Secret, enabled, rec.LastStep, rec.RecoveryCodes, now)
+	next, ok, err := rec.Check(code)
+	if err != nil || !ok {
+		return false, err
 	}
-	return err
+	// Only one of several simultaneous requests can use the code.
+	res, err := p.conn().Exec(c,
+		`UPDATE bb_admin_2fa SET totp_last_step = ?, recovery_codes = ?, updated_at = ? WHERE user_id = ? AND totp_last_step = ? AND recovery_codes = ?`,
+		next.LastStep, next.Recovery, time.Now().UTC().Format(time.RFC3339), rec.UserID, rec.LastStep, rec.Recovery)
+	if err != nil {
+		return false, err
+	}
+	if res.RowsAffected != 1 {
+		return false, nil
+	}
+	rec.State = next
+	p.attempts.Reset(key)
+	return true, nil
 }
 
 // twoFactorMiddleware enforces 2FA verification (and optional mandatory enrollment)
 // across all admin routes except the 2FA setup/verify routes themselves.
 func (p *Panel) twoFactorMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if strings.HasPrefix(r.URL.Path, p.Prefix+"/2fa") {
+		if base := p.Prefix + "/2fa"; r.URL.Path == base || strings.HasPrefix(r.URL.Path, base+"/") {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -139,12 +182,15 @@ func (p *Panel) twoFactorMiddleware(next http.Handler) http.Handler {
 		}
 		rec, err := p.loadAdmin2FA(r.Context(), id.ID)
 		if err != nil {
-			next.ServeHTTP(w, r)
+			// Without the 2FA state the panel stays closed: letting the request
+			// through would turn a database error into a way around 2FA.
+			slog.Error("admin: 2FA state not available, access denied", "error", err, "user", id.ID)
+			http.Error(w, "2FA is not available, please try again later.", http.StatusServiceUnavailable)
 			return
 		}
 		if rec.Enabled {
 			if !p.hasVerified2FA(r, id) {
-				target := p.Prefix + "/2fa/verify?from=" + r.URL.RequestURI()
+				target := p.Prefix + "/2fa/verify?from=" + url.QueryEscape(r.URL.RequestURI())
 				http.Redirect(w, r, target, http.StatusFound)
 				return
 			}
@@ -168,7 +214,7 @@ func (p *Panel) hasVerified2FA(r *http.Request, id *auth.Identity) bool {
 		return false
 	}
 	var tok admin2FAVerifiedToken
-	if err := auth.Decrypt(ck.Value, &tok); err != nil {
+	if err := auth.DecryptFor("admin-2fa-verified", ck.Value, &tok); err != nil {
 		return false
 	}
 	if tok.UID != id.ID || time.Now().Unix() > tok.Exp {
@@ -181,7 +227,7 @@ func (p *Panel) hasVerified2FA(r *http.Request, id *auth.Identity) bool {
 }
 
 func (p *Panel) setVerified2FA(c *bluebird.Ctx, id *auth.Identity) error {
-	tok, err := auth.Encrypt(admin2FAVerifiedToken{
+	tok, err := auth.EncryptFor("admin-2fa-verified", admin2FAVerifiedToken{
 		UID: id.ID,
 		SID: id.SessionID,
 		Exp: time.Now().Add(12 * time.Hour).Unix(),
@@ -201,14 +247,11 @@ func (p *Panel) setVerified2FA(c *bluebird.Ctx, id *auth.Identity) error {
 }
 
 func (p *Panel) getOrCreateSetupSecret(c *bluebird.Ctx, uid int64) (string, error) {
-	if raw := c.Cookie(admin2FASetupCookie); raw != "" {
-		var s admin2FASetupToken
-		if err := auth.Decrypt(raw, &s); err == nil && s.UID == uid && s.Secret != "" && time.Now().Unix() <= s.Exp {
-			return s.Secret, nil
-		}
+	if secret, ok := p.readSetupSecret(c, uid); ok {
+		return secret, nil
 	}
 	secret := otp.GenerateSecret()
-	tok, err := auth.Encrypt(admin2FASetupToken{
+	tok, err := auth.EncryptFor("admin-2fa-setup", admin2FASetupToken{
 		UID:    uid,
 		Secret: secret,
 		Exp:    time.Now().Add(10 * time.Minute).Unix(),
@@ -233,7 +276,7 @@ func (p *Panel) readSetupSecret(c *bluebird.Ctx, uid int64) (string, bool) {
 		return "", false
 	}
 	var s admin2FASetupToken
-	if err := auth.Decrypt(raw, &s); err != nil || s.UID != uid || s.Secret == "" || time.Now().Unix() > s.Exp {
+	if err := auth.DecryptFor("admin-2fa-setup", raw, &s); err != nil || s.UID != uid || s.Secret == "" || time.Now().Unix() > s.Exp {
 		return "", false
 	}
 	return s.Secret, true
@@ -290,8 +333,10 @@ func (p *Panel) enableTwoFactorHandler(c *bluebird.Ctx) error {
 	if !ok {
 		return c.Redirect(p.Prefix + "/2fa")
 	}
-	code := strings.TrimSpace(c.FormValue("code"))
-	step, valid := otp.Verify(secret, code, time.Now(), 0)
+	state, plainCodes, valid, err := otp.Enroll(secret, c.FormValue("code"))
+	if err != nil {
+		return err
+	}
 	if !valid {
 		issuer := config.Get("APP_TITLE", config.AppName()) + " Admin"
 		account := id.Email
@@ -299,7 +344,6 @@ func (p *Panel) enableTwoFactorHandler(c *bluebird.Ctx) error {
 			account = fmt.Sprintf("admin-%d", id.ID)
 		}
 		qrSVG, _ := otp.QRSVG(otp.URI(issuer, account, secret))
-		c.Status(http.StatusUnprocessableEntity)
 		return p.render(c, "twofactor", bluebird.M{
 			"Enabled":     false,
 			"Secret":      secret,
@@ -307,25 +351,9 @@ func (p *Panel) enableTwoFactorHandler(c *bluebird.Ctx) error {
 			"Require2FA":  p.Require2FA,
 			"EnforceNote": p.Require2FA,
 			"Errors":      map[string]string{"code": "Código 2FA inválido. Verificá tu app autenticadora."},
-		}, "Configurar 2FA — "+p.Title)
+		}, "Configurar 2FA — "+p.Title, render.Status(http.StatusUnprocessableEntity))
 	}
-	sealed, err := otp.SealSecret(secret)
-	if err != nil {
-		return err
-	}
-	plainCodes := otp.RecoveryCodes(8)
-	hashes, err := otp.HashRecovery(plainCodes)
-	if err != nil {
-		return err
-	}
-	hashesJSON, err := json.Marshal(hashes)
-	if err != nil {
-		return err
-	}
-	rec.Secret = sealed
-	rec.Enabled = true
-	rec.LastStep = step
-	rec.RecoveryCodes = string(hashesJSON)
+	rec.State, rec.Enabled = state, true
 	if err := p.saveAdmin2FA(c, rec); err != nil {
 		return err
 	}
@@ -338,7 +366,9 @@ func (p *Panel) enableTwoFactorHandler(c *bluebird.Ctx) error {
 		Secure:   config.SecureCookies(),
 		SameSite: http.SameSiteLaxMode,
 	})
-	_ = p.setVerified2FA(c, id)
+	if err := p.setVerified2FA(c, id); err != nil {
+		return err
+	}
 	return p.render(c, "twofactor", bluebird.M{
 		"Enabled":       true,
 		"JustEnabled":   true,
@@ -356,23 +386,18 @@ func (p *Panel) disableTwoFactorHandler(c *bluebird.Ctx) error {
 	if !rec.Enabled {
 		return c.Redirect(p.Prefix + "/2fa")
 	}
-	code := strings.TrimSpace(c.FormValue("code"))
-	secret, err := otp.OpenSecret(rec.Secret)
+	valid, err := p.check2FACode(c, rec, c.FormValue("code"))
 	if err != nil {
 		return err
 	}
-	if _, valid := otp.Verify(secret, code, time.Now(), rec.LastStep); !valid {
-		c.Status(http.StatusUnprocessableEntity)
+	if !valid {
 		return p.render(c, "twofactor", bluebird.M{
 			"Enabled":    true,
 			"Require2FA": p.Require2FA,
 			"Errors":     map[string]string{"code": "Código 2FA inválido."},
-		}, "Seguridad 2FA — "+p.Title)
+		}, "Seguridad 2FA — "+p.Title, render.Status(http.StatusUnprocessableEntity))
 	}
-	rec.Secret = ""
-	rec.Enabled = false
-	rec.LastStep = 0
-	rec.RecoveryCodes = ""
+	rec.State, rec.Enabled = otp.State{}, false
 	if err := p.saveAdmin2FA(c, rec); err != nil {
 		return err
 	}
@@ -412,50 +437,22 @@ func (p *Panel) verifyTwoFactorHandler(c *bluebird.Ctx) error {
 	if !rec.Enabled {
 		return c.Redirect(p.Prefix)
 	}
-	code := strings.ToLower(strings.TrimSpace(c.FormValue("code")))
-	verified := false
-	if len(code) == 6 && isDigits(code) {
-		if secret, err := otp.OpenSecret(rec.Secret); err == nil {
-			if step, ok := otp.Verify(secret, code, time.Now(), rec.LastStep); ok {
-				rec.LastStep = step
-				_ = p.saveAdmin2FA(c, rec)
-				verified = true
-			}
-		}
-	} else if rec.RecoveryCodes != "" {
-		var hashes []string
-		if json.Unmarshal([]byte(rec.RecoveryCodes), &hashes) == nil {
-			if rem, ok := otp.CheckRecovery(code, hashes); ok {
-				if b, err := json.Marshal(rem); err == nil {
-					rec.RecoveryCodes = string(b)
-					_ = p.saveAdmin2FA(c, rec)
-				}
-				verified = true
-			}
-		}
+	verified, err := p.check2FACode(c, rec, c.FormValue("code"))
+	if err != nil {
+		return err
 	}
 	if !verified {
-		c.Status(http.StatusUnprocessableEntity)
 		return p.render(c, "twofactor_verify", bluebird.M{
 			"From":   c.FormValue("from"),
 			"Errors": map[string]string{"code": "Código 2FA o código de recuperación inválido."},
-		}, "Verificación 2FA — "+p.Title)
+		}, "Verificación 2FA — "+p.Title, render.Status(http.StatusUnprocessableEntity))
 	}
 	if err := p.setVerified2FA(c, id); err != nil {
 		return err
 	}
-	dest := c.FormValue("from")
-	if !strings.HasPrefix(dest, p.Prefix) || strings.HasPrefix(dest, "//") {
+	dest := bluebird.LocalURL(c.FormValue("from"), p.Prefix)
+	if dest != p.Prefix && !strings.HasPrefix(dest, p.Prefix+"/") && !strings.HasPrefix(dest, p.Prefix+"?") {
 		dest = p.Prefix
 	}
 	return c.Redirect(dest)
-}
-
-func isDigits(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return false
-		}
-	}
-	return len(s) > 0
 }

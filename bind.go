@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/seip25/bluebird-go/config"
 	"github.com/seip25/bluebird-go/validate"
 )
 
@@ -329,13 +330,16 @@ func setField(fv reflect.Value, vals []string) error {
 }
 
 func setScalar(fv reflect.Value, s string) error {
+	// Strings are kept as sent, like in JSON: a password may start or end with a
+	// space. Use validate:"trim" to remove them.
+	raw := s
 	s = strings.TrimSpace(s)
 	if fv.Type() == reflect.TypeOf(time.Time{}) {
 		if s == "" {
 			return nil
 		}
 		for _, layout := range []string{time.RFC3339, "2006-01-02T15:04", "2006-01-02 15:04:05", "2006-01-02"} {
-			if t, err := time.ParseInLocation(layout, s, time.Local); err == nil {
+			if t, err := time.ParseInLocation(layout, s, config.Location()); err == nil {
 				fv.Set(reflect.ValueOf(t))
 				return nil
 			}
@@ -344,7 +348,7 @@ func setScalar(fv reflect.Value, s string) error {
 	}
 	switch fv.Kind() {
 	case reflect.String:
-		fv.SetString(s)
+		fv.SetString(raw)
 	case reflect.Bool:
 		switch strings.ToLower(s) {
 		case "1", "true", "on", "yes", "y":

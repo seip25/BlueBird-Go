@@ -281,6 +281,17 @@ func SecureCookies() bool {
 // DataDir returns the writable data directory (APP_DATA_DIR or ".").
 func DataDir() string { return Get("APP_DATA_DIR", ".") }
 
+// Location is APP_TIMEZONE, or the time zone of the server when it is not set.
+// Forms are read and dates are shown in it.
+func Location() *time.Location {
+	if tz := Get("APP_TIMEZONE"); tz != "" {
+		if loc, err := time.LoadLocation(tz); err == nil {
+			return loc
+		}
+	}
+	return time.Local
+}
+
 // Path joins parts to the data directory unless the first part is absolute.
 func Path(parts ...string) string {
 	if len(parts) > 0 && filepath.IsAbs(parts[0]) {

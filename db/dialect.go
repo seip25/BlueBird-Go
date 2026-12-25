@@ -40,9 +40,20 @@ func (d *DB) Placeholder(n int) string {
 	return "?"
 }
 
-// LikeEscape escapes % and _ (and the escape char) for LIKE ... ESCAPE '\'.
+// LikeEscape escapes % and _ (and the escape char). Use it with LikeEscapeClause:
+//
+//	"name LIKE ?"+d.LikeEscapeClause(), "%"+db.LikeEscape(text)+"%"
 func LikeEscape(s string) string {
 	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
+}
+
+// LikeEscapeClause returns the ESCAPE clause for a pattern built with
+// LikeEscape. MySQL reads the backslash as an escape inside string literals.
+func (d *DB) LikeEscapeClause() string {
+	if d.dialect == MySQL {
+		return ` ESCAPE '\\'`
+	}
+	return ` ESCAPE '\'`
 }
 
 // LikeOp returns the case-insensitive LIKE operator (ILIKE on Postgres).

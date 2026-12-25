@@ -3,5 +3,5 @@
     <h1 class="text-3xl font-black tracking-tight">[[.Plural]]</h1>
     <x-button href="/[[.Table]]/new">+ Nuevo</x-button>
   </div>
-  <x-datatable columns="id:ID,title:Título,active:Activo,created_at:Alta" id="[[.Table]]-table" url="/api/[[.Table]]" dataKey="data" editUrl="/[[.Table]]/{id}/edit" deleteUrl="/api/[[.Table]]/{id}" />
+  <x-datatable columns="[[.Columns]]" id="[[.Table]]-table" url="/api/[[.Table]]" dataKey="data" editUrl="/[[.Table]]/{id}/edit" deleteUrl="/api/[[.Table]]/{id}" />
 </section>

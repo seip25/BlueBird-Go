@@ -1,0 +1,64 @@
+import React from "react";
+import { Link, http, visit } from "@bluebird";
+
+export interface [[.Type]]Item {
+  id: number | string;
+[[- range .Fields]]
+  [[.JSONName]]?: [[if .IsBool]]boolean[[else if .IsNumber]]number[[else]]string[[end]] | null;
+[[- end]]
+  [key: string]: unknown;
+}
+
+export default function [[.Plural]]Index({ items = [] }: { items?: [[.Type]]Item[] }) {
+  const remove = async (id: number | string) => {
+    if (!confirm("¿Eliminar este registro?")) return;
+    await http("/api/[[.Table]]/" + id, { method: "DELETE" });
+    await visit("/[[.Table]]", { replace: true });
+  };
+
+  return (
+    <div className="mx-auto max-w-5xl px-4 py-8 space-y-6">
+      <div className="flex items-center justify-between">
+        <h1 className="text-2xl font-semibold tracking-tight">[[.Plural]]</h1>
+        <Link href="/[[.Table]]/new" className="inline-flex h-9 items-center rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground">
+          + Nuevo [[.Type]]
+        </Link>
+      </div>
+      <div className="overflow-x-auto rounded-xl border border-border bg-card">
+        <table className="w-full text-left text-sm">
+          <thead className="border-b border-border bg-muted/40 text-xs text-muted-foreground">
+            <tr>
+              <th className="px-4 py-3">ID</th>
+              [[- range .TableFields]]
+              <th className="px-4 py-3">[[.Label]]</th>
+              [[- end]]
+              <th className="px-4 py-3 text-right">Acciones</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-border">
+            {items.length === 0 ? (
+              <tr><td colSpan={ [[- len .TableFields | add 2 -]] } className="px-4 py-8 text-center text-muted-foreground">Sin registros.</td></tr>
+            ) : items.map((item) => (
+              <tr key={String(item.id)} className="hover:bg-muted/30">
+                <td className="px-4 py-3 font-mono text-xs">{String(item.id)}</td>
+                [[- range .TableFields]]
+                [[- if .IsBool]]
+                <td className="px-4 py-3 text-muted-foreground">{item.[[.JSONName]] ? "Sí" : "No"}</td>
+                [[- else if .IsTime]]
+                <td className="px-4 py-3">{item.[[.JSONName]] ? new Date(item.[[.JSONName]]).[[if eq .Kind "date"]]toLocaleDateString[[else]]toLocaleString[[end]]() : ""}</td>
+                [[- else]]
+                <td className="px-4 py-3">{String(item.[[.JSONName]] ?? "")}</td>
+                [[- end]]
+                [[- end]]
+                <td className="px-4 py-3 text-right space-x-3">
+                  <Link href={`/[[.Table]]/${item.id}/edit`} className="text-primary hover:underline">Editar</Link>
+                  <button type="button" onClick={() => void remove(item.id)} className="text-destructive hover:underline">Eliminar</button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}

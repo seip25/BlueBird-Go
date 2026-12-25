@@ -175,36 +175,34 @@ func (c *Client) Stream(ctx context.Context, req Request, onChunk func(delta str
 }
 
 // StreamSSE streams model chunks directly to an HTTP client as Server-Sent Events
-// (event: chunk with JSON {"text": "..."} and final event: done).
+// (event: chunk with JSON {"text": "..."} and final event: done). When the
+// provider fails the client gets a generic "error" event: the details (which may
+// include the endpoint or the account) are in the returned error.
 func (c *Client) StreamSSE(w http.ResponseWriter, r *http.Request, req Request) error {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
-	flusher, _ := w.(http.Flusher)
+	rc := http.NewResponseController(w) // finds the Flusher behind middlewares
+	_ = rc.SetWriteDeadline(time.Time{})
+	_ = rc.SetReadDeadline(time.Time{})
 
 	err := c.Stream(r.Context(), req, func(delta string) error {
 		b, _ := json.Marshal(map[string]string{"text": delta})
 		if _, err := fmt.Fprintf(w, "event: chunk\ndata: %s\n\n", b); err != nil {
 			return err
 		}
-		if flusher != nil {
-			flusher.Flush()
-		}
+		_ = rc.Flush()
 		return nil
 	})
 	if err != nil {
-		b, _ := json.Marshal(map[string]string{"error": err.Error()})
+		b, _ := json.Marshal(map[string]string{"error": "the AI service is not available"})
 		_, _ = fmt.Fprintf(w, "event: error\ndata: %s\n\n", b)
-		if flusher != nil {
-			flusher.Flush()
-		}
+		_ = rc.Flush()
 		return err
 	}
 	_, _ = fmt.Fprint(w, "event: done\ndata: {}\n\n")
-	if flusher != nil {
-		flusher.Flush()
-	}
+	_ = rc.Flush()
 	return nil
 }
 

@@ -2,7 +2,9 @@ package model
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
 	"sort"
 	"strings"
@@ -153,7 +155,7 @@ func (q *Q[T]) WhereBetween(column string, a, b any) *Q[T] {
 // WhereContains adds a case-insensitive "contains" LIKE (user % and _ are literal).
 func (q *Q[T]) WhereContains(column, text string) *Q[T] {
 	if c, ok := q.col(column); ok {
-		q.Where(c+" "+q.db.LikeOp()+` ? ESCAPE '\'`, "%"+db.LikeEscape(text)+"%")
+		q.Where(c+" "+q.db.LikeOp()+" ?"+q.db.LikeEscapeClause(), "%"+db.LikeEscape(text)+"%")
 	}
 	return q
 }
@@ -177,7 +179,7 @@ func (q *Q[T]) Search(term string, columns ...string) *Q[T] {
 			expr = "LOWER(" + c + ")"
 			like = strings.ToLower(like)
 		}
-		parts = append(parts, expr+" "+q.db.LikeOp()+` ? ESCAPE '\'`)
+		parts = append(parts, expr+" "+q.db.LikeOp()+" ?"+q.db.LikeEscapeClause())
 		args = append(args, like)
 	}
 	return q.Where("("+strings.Join(parts, " OR ")+")", args...)
@@ -457,6 +459,7 @@ func (q *Q[T]) Update(values map[string]any) (int64, error) {
 	if len(values) == 0 {
 		return 0, nil
 	}
+	values = maps.Clone(values) // the map of the caller is not modified
 	keys := make([]string, 0, len(values))
 	for k := range values {
 		if q.meta.Field(k) == nil {
@@ -483,6 +486,17 @@ func (q *Q[T]) Update(values map[string]any) (int64, error) {
 					return 0, err
 				}
 				v = s
+			}
+		}
+		if f.JSON {
+			switch v.(type) {
+			case nil, string, []byte, json.RawMessage: // already encoded
+			default:
+				b, err := json.Marshal(v)
+				if err != nil {
+					return 0, fmt.Errorf("model: marshal %s: %w", k, err)
+				}
+				v = string(b)
 			}
 		}
 		sets[i] = q.db.Quote(k) + " = ?"

@@ -1,0 +1,100 @@
+import React from "react";
+import { Link, useForm, visit } from "@bluebird";
+[[if .HasTime]]
+// Value of a date input from an ISO date, in the time zone of the browser.
+const toInput = (iso: unknown, length: number) => {
+  const d = new Date(String(iso ?? ""));
+  if (!iso || isNaN(d.getTime()) || d.getFullYear() < 1000) return "";
+  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, length);
+};
+
+// The server gets the instant with its time zone.
+const fromInput = (v: string) => (v ? new Date(v.length === 10 ? v + "T00:00" : v).toISOString() : "");
+[[end]]
+export default function [[.Plural]]Form({ item = {}, isEdit = false }: { item?: Record<string, any>; isEdit?: boolean }) {
+  const form = useForm({
+    [[- range .Fields]]
+    [[.JSONName]]: [[if .IsBool]]Boolean(item.[[.JSONName]])[[else if .IsTime]]String(item.[[.JSONName]] ?? "")[[else]]String(item.[[.JSONName]] ?? "")[[end]],
+    [[- end]]
+  });
+
+  const onSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await form.post(isEdit && item.id ? "/[[.Table]]/" + item.id : "/[[.Table]]");
+    } catch {
+      return; // the errors are shown next to each field
+    }
+    await visit("/[[.Table]]");
+  };
+
+  return (
+    <div className="mx-auto max-w-xl px-4 py-8 space-y-6">
+      <div className="flex items-center justify-between">
+        <h1 className="text-xl font-semibold">{isEdit ? "Editar [[.Type]]" : "Nuevo [[.Type]]"}</h1>
+        <Link href="/[[.Table]]" className="text-sm text-muted-foreground hover:text-foreground">← Volver</Link>
+      </div>
+      <form onSubmit={onSubmit} className="rounded-xl border border-border bg-card p-6 space-y-4">
+        [[- range .Fields]]
+        [[- if .IsBool]]
+        <label htmlFor="f-[[.JSONName]]" className="flex items-center gap-2 text-sm cursor-pointer">
+          <input
+            id="f-[[.JSONName]]"
+            type="checkbox"
+            checked={form.data.[[.JSONName]]}
+            onChange={(e) => form.setData("[[.JSONName]]", e.target.checked)}
+            className="h-4 w-4 rounded border-input"
+          />
+          <span>[[.Label]]</span>
+        </label>
+        [[- else]]
+        <div>
+          <label htmlFor="f-[[.JSONName]]" className="block text-sm font-medium">[[.Label]]</label>
+          [[- if .IsTextarea]]
+          <textarea
+            id="f-[[.JSONName]]"
+            rows={4}
+            value={form.data.[[.JSONName]]}
+            onChange={(e) => form.setData("[[.JSONName]]", e.target.value)}
+            className="mt-1 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+          />
+          [[- else if .IsTime]]
+          <input
+            id="f-[[.JSONName]]"
+            type="[[.InputType]]"
+            [[- if .Required]]
+            required
+            [[- end]]
+            value={toInput(form.data.[[.JSONName]], [[len .Layout]])}
+            onChange={(e) => form.setData("[[.JSONName]]", fromInput(e.target.value))}
+            className="mt-1 h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
+          />
+          [[- else]]
+          <input
+            id="f-[[.JSONName]]"
+            type="[[.InputType]]"
+            [[- if eq .Kind "float"]]
+            step="any"
+            [[- end]]
+            [[- if .Required]]
+            required
+            [[- end]]
+            value={form.data.[[.JSONName]]}
+            onChange={(e) => form.setData("[[.JSONName]]", e.target.value)}
+            className="mt-1 h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
+          />
+          [[- end]]
+          {form.errors.[[.JSONName]] && <p className="mt-1 text-xs text-destructive">{form.errors.[[.JSONName]]}</p>}
+        </div>
+        [[- end]]
+        [[- end]]
+        <div className="flex justify-end gap-2">
+          <Link href="/[[.Table]]" className="inline-flex h-9 items-center rounded-md border border-border px-4 text-sm">Cancelar</Link>
+          <button type="submit" disabled={form.processing} className="h-9 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground">
+            {form.processing ? "Guardando…" : "Guardar"}
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}

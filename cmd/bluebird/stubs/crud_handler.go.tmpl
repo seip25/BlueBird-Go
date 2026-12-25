@@ -1,60 +1,88 @@
 package handlers
 
 import (
+	[[- if .HasTime]]
+	"time"
+	[[end]]
 	bluebird "github.com/seip25/bluebird-go"
 	"github.com/seip25/bluebird-go/model"
+	[[- if ne .Mode "api"]]
 	"github.com/seip25/bluebird-go/render"
+	[[- end]]
 	"github.com/seip25/bluebird-go/table"
 
 	"[[.Module]]/app/models"
 )
 
-// [[.Var]]Input is what the form may change (anti mass-assignment).
+// [[.Var]]Input is what the client may change (anti mass-assignment).
 type [[.Var]]Input struct {
-	Title  string `json:"title" validate:"trim,required,max=200" label:"Título"`
-	Body   string `json:"body" validate:"max=5000" label:"Descripción"`
-	Active bool   `json:"active"`
+	[[- range .Fields]]
+	[[.Name]] [[.GoType]] [[.InputTag]]
+	[[- end]]
 }
 
 func (in [[.Var]]Input) apply(item *models.[[.Type]]) {
-	item.Title, item.Body, item.Active = in.Title, in.Body, in.Active
-}
-
-// [[.Plural]]Index shows the table (data from [[.Plural]]List).
-func [[.Plural]]Index(c *bluebird.Ctx) error {
-	return c.Render("[[.Table]]/index", nil, render.Title("[[.Plural]]"), render.NoIndex())
+	[[- range .Fields]]
+	item.[[.Name]] = in.[[.Name]]
+	[[- end]]
 }
 
 // [[.Plural]]List is the JSON API: /api/[[.Table]]?q=&page=&limit=&sort=&dir=
 func [[.Plural]]List(c *bluebird.Ctx) error {
 	q := table.Parse(c.QueryValues(), table.Options{
-		Sortable: []string{"id", "title", "created_at"}, Filterable: []string{"active"},
+		Sortable: []string{[[.Sortable]]}, Filterable: []string{[[.Filterable]]},
 		DefaultSort: "id", DefaultDir: "desc", DefaultLimit: 100,
 	})
-	res, err := table.Paginate[models.[[.Type]]](c, q, "title", "body")
+	res, err := table.Paginate[models.[[.Type]]](c, q[[with .Searchable]], [[.]][[end]])
 	if err != nil {
 		return err
 	}
 	return c.JSON(res)
 }
+[[if eq .Mode "api"]]
+// [[.Plural]]Show returns a record.
+func [[.Plural]]Show(c *bluebird.Ctx) error {
+	item, err := find[[.Type]](c)
+	if err != nil {
+		return err
+	}
+	return c.JSON(item)
+}
+[[else if eq .Mode "react"]]
+// [[.Plural]]Index renders the React table page (data from [[.Plural]]List).
+func [[.Plural]]Index(c *bluebird.Ctx) error {
+	items, err := model.Query[models.[[.Type]]](c).OrderBy("id", "desc").Limit(100).All()
+	if err != nil {
+		return err
+	}
+	if items == nil {
+		items = []models.[[.Type]]{}
+	}
+	return c.React("[[.Plural]]/Index", bluebird.M{"items": items}, render.Title("[[.Plural]]"), render.NoIndex())
+}
+
+// [[.Plural]]New renders the empty React form.
+func [[.Plural]]New(c *bluebird.Ctx) error {
+	return c.React("[[.Plural]]/Form", bluebird.M{"item": [[.NewItem]], "isEdit": false}, render.Title("Nuevo [[.Type]]"))
+}
+
+// [[.Plural]]Edit renders the React form with the record.
+func [[.Plural]]Edit(c *bluebird.Ctx) error {
+	item, err := find[[.Type]](c)
+	if err != nil {
+		return err
+	}
+	return c.React("[[.Plural]]/Form", bluebird.M{"item": item, "isEdit": true}, render.Title("Editar [[.Type]]"))
+}
+[[else]]
+// [[.Plural]]Index shows the table (data from [[.Plural]]List).
+func [[.Plural]]Index(c *bluebird.Ctx) error {
+	return c.Render("[[.Table]]/index", nil, render.Title("[[.Plural]]"), render.NoIndex())
+}
 
 // [[.Plural]]New shows the empty form.
 func [[.Plural]]New(c *bluebird.Ctx) error {
-	return c.Render("[[.Table]]/form", bluebird.M{"item": models.[[.Type]]{Active: true}, "action": "/[[.Table]]"}, render.Title("Nuevo"))
-}
-
-// [[.Plural]]Store creates a record.
-func [[.Plural]]Store(c *bluebird.Ctx) error {
-	in, err := bluebird.Bind[ [[.Var]]Input ](c)
-	var item models.[[.Type]]
-	in.apply(&item)
-	if err != nil {
-		return c.FormError("[[.Table]]/form", err, bluebird.M{"item": item, "action": "/[[.Table]]"})
-	}
-	if err := model.Create(c, &item); err != nil {
-		return err
-	}
-	return c.Redirect("/[[.Table]]")
+	return c.Render("[[.Table]]/form", bluebird.M{"item": [[.NewItem]], "action": "/[[.Table]]"}, render.Title("Nuevo"))
 }
 
 // [[.Plural]]Edit shows the form with the record (404 if it does not exist).
@@ -65,6 +93,33 @@ func [[.Plural]]Edit(c *bluebird.Ctx) error {
 	}
 	return c.Render("[[.Table]]/form", bluebird.M{"item": item, "action": c.Path()[:len(c.Path())-len("/edit")]}, render.Title("Editar"))
 }
+[[end]]
+// [[.Plural]]Store creates a record.
+func [[.Plural]]Store(c *bluebird.Ctx) error {
+	in, err := bluebird.Bind[ [[.Var]]Input ](c)
+	[[- if eq .Mode "html"]]
+	var item models.[[.Type]]
+	in.apply(&item)
+	if err != nil {
+		return c.FormError("[[.Table]]/form", err, bluebird.M{"item": item, "action": "/[[.Table]]"})
+	}
+	[[- else]]
+	if err != nil {
+		return err
+	}
+	var item models.[[.Type]]
+	in.apply(&item)
+	[[- end]]
+	[[- with .Keep]]
+	// These have a default: without naming them here, an empty value would get it.
+	if err := model.Create(c, &item, [[.]]); err != nil {
+	[[- else]]
+	if err := model.Create(c, &item); err != nil {
+	[[- end]]
+		return err
+	}
+	[[if eq .Mode "html"]]return c.Redirect("/[[.Table]]")[[else]]return c.OK("Creado", item)[[end]]
+}
 
 // [[.Plural]]Update saves the changes.
 func [[.Plural]]Update(c *bluebird.Ctx) error {
@@ -73,14 +128,21 @@ func [[.Plural]]Update(c *bluebird.Ctx) error {
 		return err
 	}
 	in, err := bluebird.Bind[ [[.Var]]Input ](c)
+	[[- if eq .Mode "html"]]
 	in.apply(&item)
 	if err != nil {
 		return c.FormError("[[.Table]]/form", err, bluebird.M{"item": item, "action": c.Path()})
 	}
+	[[- else]]
+	if err != nil {
+		return err
+	}
+	in.apply(&item)
+	[[- end]]
 	if err := model.Save(c, &item); err != nil {
 		return err
 	}
-	return c.Redirect("/[[.Table]]")
+	[[if eq .Mode "html"]]return c.Redirect("/[[.Table]]")[[else]]return c.OK("Actualizado", item)[[end]]
 }
 
 // [[.Plural]]Destroy deletes a record (DELETE /api/[[.Table]]/{id}).

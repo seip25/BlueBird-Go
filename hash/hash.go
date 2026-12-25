@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 
 	"golang.org/x/crypto/argon2"
 	"golang.org/x/crypto/bcrypt"
@@ -37,6 +38,19 @@ var Default = Params{Memory: 19 * 1024, Time: 2, Threads: 1, SaltLen: 16, KeyLen
 
 // ErrInvalidHash is returned for strings that are not a known hash format.
 var ErrInvalidHash = errors.New("hash: invalid or unsupported hash")
+
+// Limits of the parameters accepted by Verify. A hash that asks for more is
+// rejected: it could come from a user (a password that already looks like a
+// hash) and would exhaust the memory or CPU of the server.
+const (
+	maxArgonMemory  = 256 * 1024 // KiB
+	maxArgonTime    = 16
+	maxArgonThreads = 16
+	maxBcryptCost   = 15
+	maxScryptMemory = 256 << 20 // bytes: 128·N·r
+	maxScryptP      = 16
+	maxKeyLen       = 128
+)
 
 var b64 = base64.RawStdEncoding
 
@@ -90,6 +104,9 @@ func Verify(password, hashed string) bool {
 		if strings.HasPrefix(h, "$2y$") { // PHP variant, same algorithm
 			h = "$2a$" + h[4:]
 		}
+		if cost, err := bcrypt.Cost([]byte(h)); err != nil || cost > maxBcryptCost {
+			return false
+		}
 		return bcrypt.CompareHashAndPassword([]byte(h), []byte(password)) == nil
 	case strings.HasPrefix(hashed, "$scrypt$"):
 		return verifyScrypt(password, hashed)
@@ -136,7 +153,8 @@ func parseArgon(h string) (Params, []byte, []byte, error) {
 
 func verifyArgon(password, hashed string) bool {
 	p, salt, key, err := parseArgon(hashed)
-	if err != nil || p.Threads == 0 {
+	if err != nil || p.Threads == 0 || p.Threads > maxArgonThreads || p.Time == 0 || p.Time > maxArgonTime ||
+		p.Memory > maxArgonMemory || len(key) < 16 || len(key) > maxKeyLen {
 		return false
 	}
 	got := argon2.IDKey([]byte(password), salt, p.Time, p.Memory, p.Threads, p.KeyLen)
@@ -167,7 +185,8 @@ func verifyScrypt(password, hashed string) bool {
 		}
 	}
 	want := decodeAny(parts[4])
-	if len(want) == 0 {
+	if len(want) < 16 || len(want) > maxKeyLen ||
+		n < 2 || r < 1 || p < 1 || p > maxScryptP || n > maxScryptMemory/128 || r > maxScryptMemory/128/n {
 		return false
 	}
 	salts := [][]byte{[]byte(parts[3])}
@@ -193,4 +212,14 @@ func decodeAny(s string) []byte {
 		}
 	}
 	return nil
+}
+
+var dummy = sync.OnceValue(func() string { return MustMake("bluebird") })
+
+// VerifyDummy spends the same time as Verify. Call it when the account does not
+// exist, so the response time does not reveal which emails are registered. It
+// always returns false.
+func VerifyDummy(password string) bool {
+	Verify(password, dummy())
+	return false
 }

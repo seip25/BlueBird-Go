@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"math"
 	"mime/multipart"
 	"net"
 	"net/http"
@@ -19,6 +20,7 @@ import (
 	"github.com/seip25/bluebird-go/auth"
 	"github.com/seip25/bluebird-go/i18n"
 	"github.com/seip25/bluebird-go/netutil"
+	"github.com/seip25/bluebird-go/ratelimit"
 	"github.com/seip25/bluebird-go/render"
 	"github.com/seip25/bluebird-go/sse"
 	"github.com/seip25/bluebird-go/upload"
@@ -269,9 +271,32 @@ func (c *Ctx) Redirect(url string, code ...int) error {
 func (c *Ctx) Back(fallback string) error {
 	ref := c.R.Referer()
 	if u, err := url.Parse(ref); err == nil && ref != "" && (u.Host == "" || u.Host == c.R.Host) {
-		return c.Redirect(u.RequestURI())
+		return c.Redirect(LocalURL(u.RequestURI(), fallback))
 	}
 	return c.Redirect(fallback)
+}
+
+// LocalURL returns to when it is a path of this site and fallback otherwise.
+// Use it before redirecting to a value of the request (prevents open
+// redirects): c.Redirect(bluebird.LocalURL(c.Query("from"), "/dashboard")).
+func LocalURL(to, fallback string) string { return netutil.LocalPath(to, fallback) }
+
+// Throttle registers one attempt for key in l. When the limit is exceeded it
+// sets Retry-After and returns a 429 error to return from the handler.
+//
+// Use it to limit by account the routes that check a password or a code
+// (ratelimit.PerIP alone lets an attacker with many addresses keep guessing):
+//
+//	if err := c.Throttle(loginAttempts, in.Email); err != nil {
+//		return err
+//	}
+func (c *Ctx) Throttle(l *ratelimit.Limiter, key string) error {
+	res := l.Allow(key)
+	if res.Allowed {
+		return nil
+	}
+	c.SetHeader("Retry-After", strconv.Itoa(int(math.Ceil(res.RetryAfter.Seconds()))))
+	return NewError(http.StatusTooManyRequests, c.T("bluebird.http.429"))
 }
 
 // HTML writes raw HTML.

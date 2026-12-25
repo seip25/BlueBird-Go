@@ -357,6 +357,10 @@ func (g *gzipWriter) decide() {
 	}
 	g.decided = true
 	h := g.Header()
+	// Content-Range counts bytes of the original file: compressing a part breaks it.
+	if g.status == http.StatusPartialContent || h.Get("Content-Range") != "" {
+		return
+	}
 	if h.Get("Content-Encoding") != "" || !compressible(h.Get("Content-Type")) {
 		return
 	}

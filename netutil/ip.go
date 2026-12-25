@@ -4,6 +4,7 @@ package netutil
 import (
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 
 	"github.com/seip25/bluebird-go/config"
@@ -79,4 +80,40 @@ func WantsJSON(r *http.Request) bool {
 		return false
 	}
 	return strings.Contains(accept, "application/json") || strings.Contains(r.Header.Get("Content-Type"), "application/json")
+}
+
+// RateKey returns the key used to limit a client by IP. It is ClientIP, except
+// for IPv6, where it is the /64 network: a single customer gets a whole /64 and
+// could otherwise use a new address for every request.
+func RateKey(r *http.Request) string {
+	ip := ClientIP(r)
+	addr, err := netip.ParseAddr(ip)
+	if err != nil {
+		return ip
+	}
+	addr = addr.Unmap().WithZone("")
+	if addr.Is4() {
+		return addr.String()
+	}
+	p, err := addr.Prefix(64)
+	if err != nil {
+		return ip
+	}
+	return p.String()
+}
+
+// LocalPath returns to when it is a path of this site ("/orders?page=2") and
+// fallback otherwise. Use it for every redirect target that comes from the
+// request (?from=, ?next=). Browsers drop tabs and newlines and read "\\" as
+// "/", so "/\t/evil.com" and "/\\evil.com" are external URLs too.
+func LocalPath(to, fallback string) string {
+	if !strings.HasPrefix(to, "/") || strings.HasPrefix(to, "//") {
+		return fallback
+	}
+	for i := 0; i < len(to); i++ {
+		if to[i] < 0x20 || to[i] == 0x7f || to[i] == '\\' {
+			return fallback
+		}
+	}
+	return to
 }

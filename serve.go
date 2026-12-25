@@ -50,7 +50,6 @@ func (a *App) runStart(ctx context.Context) error {
 			return err
 		}
 	}
-	a.startTasks(ctx)
 	if a.devReload != nil {
 		a.Views.SetCache(true)
 		go a.devReload.Start(ctx)
@@ -62,6 +61,7 @@ func (a *App) runStart(ctx context.Context) error {
 			a.Logger.Info("migrations applied", "count", len(names))
 		}
 	}
+	a.startTasks(ctx) // after the migrations: tasks use the tables
 	return nil
 }
 

@@ -271,3 +271,44 @@ func TestAdminTwoFactorFlow(t *testing.T) {
 	}
 }
 
+type Coupon struct {
+	model.Base
+	Code string `db:"code,size:20,unique" json:"code"`
+	Uses int    `db:"uses,default:0" json:"uses"`
+	Pin  string `db:"pin,hidden,hash" json:"-"`
+}
+
+func TestAdminShowsInvalidValuesInTheForm(t *testing.T) {
+	ta := bluebird.NewTestApp(t)
+	for _, stmt := range migrate.CreateTable(db.SQLite, model.MustMeta(&Coupon{})) {
+		if _, err := ta.DB.Exec(context.Background(), stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	Mount(ta.App, Options{Models: []any{&Coupon{}}})
+	id := &auth.Identity{ID: 1, Role: "admin"}
+	send := func(method, path string, form url.Values) *bluebird.TestResponse {
+		tok, ck := csrfFromHTML(t, ta.DoAs(id, ta.NewRequest(http.MethodGet, "/admin/coupons/new", nil)))
+		form.Set("_csrf", tok)
+		req := ta.NewRequest(method, path, strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("X-CSRF-Token", tok)
+		req.AddCookie(&http.Cookie{Name: "bb_csrf", Value: ck})
+		return ta.DoAs(id, req)
+	}
+	if res := send("POST", "/admin/coupons", url.Values{"code": {"A"}, "uses": {"1"}, "pin": {"1"}}); res.Code != http.StatusSeeOther {
+		t.Fatalf("create = %d", res.Code)
+	}
+	for name, form := range map[string]url.Values{
+		"not a number": {"code": {"B"}, "uses": {"abc"}, "pin": {"1"}},
+		"duplicate":    {"code": {"A"}, "uses": {"1"}, "pin": {"1"}},
+		"no password":  {"code": {"C"}, "uses": {"1"}, "pin": {""}},
+	} {
+		if res := send("POST", "/admin/coupons", form); res.Code != http.StatusUnprocessableEntity {
+			t.Errorf("%s = %d", name, res.Code)
+		}
+	}
+	if res := send("DELETE", "/admin/coupons/999", url.Values{}); res.Code != http.StatusNotFound {
+		t.Errorf("delete of a missing row = %d", res.Code)
+	}
+}

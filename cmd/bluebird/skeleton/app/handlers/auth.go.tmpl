@@ -1,14 +1,16 @@
 package handlers
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"html/template"
+	"log/slog"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -19,6 +21,7 @@ import (
 	"github.com/seip25/bluebird-go/mail"
 	"github.com/seip25/bluebird-go/model"
 	"github.com/seip25/bluebird-go/otp"
+	"github.com/seip25/bluebird-go/ratelimit"
 	"github.com/seip25/bluebird-go/render"
 	"github.com/seip25/bluebird-go/validate"
 
@@ -28,6 +31,14 @@ import (
 const (
 	twoFactorPendingCookie = "bb_2fa"
 	twoFactorSetupCookie   = "bb_2fa_setup"
+)
+
+// Limits per account. The ones in routes.go are per IP and do not stop an
+// attacker who uses many addresses against a single account.
+var (
+	loginAttempts     = ratelimit.New(10, 15*time.Minute) // by email
+	twoFactorAttempts = ratelimit.New(5, 15*time.Minute)  // by user id
+	resetEmails       = ratelimit.New(3, 15*time.Minute)  // by email
 )
 
 type twoFactorPending struct {
@@ -87,22 +98,32 @@ func Login(c *bluebird.Ctx) error {
 	if err != nil {
 		return c.FormError("login", err, bluebird.M{"Old": in}, render.Title("auth.login"))
 	}
+	if err := c.Throttle(loginAttempts, in.Email); err != nil {
+		return err
+	}
 	user, err := model.Query[models.User](c).WithHidden().WhereEq("email", in.Email).First()
-	if err != nil || !user.Active || !hash.Verify(in.Password, user.Password) {
-		if err != nil && !errors.Is(err, model.ErrNotFound) {
-			return err
-		}
+	if err != nil && !errors.Is(err, model.ErrNotFound) {
+		return err
+	}
+	valid := false
+	if err == nil {
+		valid = hash.Verify(in.Password, user.Password) && user.Active
+	} else {
+		hash.VerifyDummy(in.Password) // same response time: does not reveal which emails exist
+	}
+	if !valid {
 		return c.FormError("login", validate.New("email", c.T("auth.invalid")), bluebird.M{"Old": in}, render.Title("auth.login"))
 	}
+	loginAttempts.Reset(in.Email)
 	if hash.NeedsRehash(user.Password) { // migrated bcrypt/scrypt users get argon2id
 		user.Password = in.Password
 		_ = model.Update(c, &user, "password")
 	}
 	if user.TOTPEnabled {
-		tok, err := auth.Encrypt(twoFactorPending{
+		tok, err := auth.EncryptFor("2fa-pending", twoFactorPending{
 			UID:  user.ID,
 			Exp:  time.Now().Add(5 * time.Minute).Unix(),
-			From: safeRedirect(in.From, "/dashboard"),
+			From: bluebird.LocalURL(in.From, "/dashboard"),
 		})
 		if err != nil {
 			return err
@@ -120,7 +141,7 @@ func Login(c *bluebird.Ctx) error {
 	if _, err := c.Login(auth.Identity{ID: user.ID, Name: user.Name, Email: user.Email, Role: user.Role}); err != nil {
 		return err
 	}
-	return c.Redirect(safeRedirect(in.From, "/dashboard"))
+	return c.Redirect(bluebird.LocalURL(in.From, "/dashboard"))
 }
 
 // TwoFactorPage shows the 2FA verification form during login.
@@ -154,28 +175,9 @@ func TwoFactor(c *bluebird.Ctx) error {
 		return c.Redirect("/login")
 	}
 
-	code := strings.ToLower(strings.TrimSpace(in.Code))
-	verified := false
-	if isSixDigits(code) {
-		secret, err := otp.OpenSecret(user.TOTPSecret)
-		if err == nil {
-			if step, ok := otp.Verify(secret, code, time.Now(), user.TOTPLastStep); ok {
-				user.TOTPLastStep = step
-				_ = model.Update(c, &user, "totp_last_step")
-				verified = true
-			}
-		}
-	} else if user.RecoveryCodes != "" {
-		var hashes []string
-		if json.Unmarshal([]byte(user.RecoveryCodes), &hashes) == nil {
-			if rem, ok := otp.CheckRecovery(code, hashes); ok {
-				if b, err := json.Marshal(rem); err == nil {
-					user.RecoveryCodes = string(b)
-					_ = model.Update(c, &user, "recovery_codes")
-				}
-				verified = true
-			}
-		}
+	verified, err := consumeCode(c, &user, in.Code)
+	if err != nil {
+		return err
 	}
 	if !verified {
 		return c.FormError("two-factor", validate.New("code", c.T("auth.2fa.invalid")), nil, render.Title("auth.2fa.title"))
@@ -184,7 +186,33 @@ func TwoFactor(c *bluebird.Ctx) error {
 	if _, err := c.Login(auth.Identity{ID: user.ID, Name: user.Name, Email: user.Email, Role: user.Role}); err != nil {
 		return err
 	}
-	return c.Redirect(safeRedirect(pending.From, "/dashboard"))
+	return c.Redirect(bluebird.LocalURL(pending.From, "/dashboard"))
+}
+
+// consumeCode verifies a TOTP or recovery code of user and marks it as used. It
+// returns a 429 error when the account has too many attempts, from any IP.
+func consumeCode(c *bluebird.Ctx, user *models.User, code string) (bool, error) {
+	key := strconv.FormatInt(user.ID, 10)
+	if err := c.Throttle(twoFactorAttempts, key); err != nil {
+		return false, err
+	}
+	current := otp.State{Secret: user.TOTPSecret, LastStep: user.TOTPLastStep, Recovery: user.RecoveryCodes}
+	next, ok, err := current.Check(code)
+	if err != nil || !ok {
+		return false, err
+	}
+	// The conditions make the code single use, even for simultaneous requests.
+	n, err := model.Query[models.User](c).
+		WhereEq("id", user.ID).
+		WhereEq("totp_last_step", current.LastStep).
+		WhereEq("recovery_codes", current.Recovery).
+		Update(map[string]any{"totp_last_step": next.LastStep, "recovery_codes": next.Recovery})
+	if err != nil || n != 1 {
+		return false, err
+	}
+	user.TOTPLastStep, user.RecoveryCodes = next.LastStep, next.Recovery
+	twoFactorAttempts.Reset(key)
+	return true, nil
 }
 
 // TwoFactorSettings shows the account 2FA setup or disable page.
@@ -238,7 +266,10 @@ func EnableTwoFactor(c *bluebird.Ctx) error {
 			"qrSVG":   template.HTML(qrSVG),
 		}, render.Title("auth.2fa.settings"))
 	}
-	step, valid := otp.Verify(secret, in.Code, time.Now(), 0)
+	state, plainCodes, valid, err := otp.Enroll(secret, in.Code)
+	if err != nil {
+		return err
+	}
 	if !valid {
 		qrURI, _ := buildSetupQR(user.Email, secret)
 		qrSVG, _ := buildSetupQRSVG(user.Email, secret)
@@ -249,23 +280,8 @@ func EnableTwoFactor(c *bluebird.Ctx) error {
 			"qrSVG":   template.HTML(qrSVG),
 		}, render.Title("auth.2fa.settings"))
 	}
-	sealed, err := otp.SealSecret(secret)
-	if err != nil {
-		return err
-	}
-	plainCodes := otp.RecoveryCodes(8)
-	hashes, err := otp.HashRecovery(plainCodes)
-	if err != nil {
-		return err
-	}
-	hashesJSON, err := json.Marshal(hashes)
-	if err != nil {
-		return err
-	}
-	user.TOTPSecret = sealed
 	user.TOTPEnabled = true
-	user.TOTPLastStep = step
-	user.RecoveryCodes = string(hashesJSON)
+	user.TOTPSecret, user.TOTPLastStep, user.RecoveryCodes = state.Secret, state.LastStep, state.Recovery
 	if err := model.Update(c, &user, "totp_secret", "totp_enabled", "totp_last_step", "recovery_codes"); err != nil {
 		return err
 	}
@@ -277,7 +293,7 @@ func EnableTwoFactor(c *bluebird.Ctx) error {
 	}, render.Title("auth.2fa.settings"), render.NoIndex())
 }
 
-// DisableTwoFactor disables 2FA after verifying the current TOTP code.
+// DisableTwoFactor disables 2FA after verifying a TOTP or recovery code.
 func DisableTwoFactor(c *bluebird.Ctx) error {
 	user, err := model.Query[models.User](c).WithHidden().WhereEq("id", c.User().ID).First()
 	if err != nil {
@@ -290,17 +306,15 @@ func DisableTwoFactor(c *bluebird.Ctx) error {
 	if err != nil {
 		return c.FormError("account-2fa", err, bluebird.M{"enabled": true}, render.Title("auth.2fa.settings"))
 	}
-	secret, err := otp.OpenSecret(user.TOTPSecret)
+	valid, err := consumeCode(c, &user, in.Code)
 	if err != nil {
 		return err
 	}
-	if _, valid := otp.Verify(secret, in.Code, time.Now(), user.TOTPLastStep); !valid {
+	if !valid {
 		return c.FormError("account-2fa", validate.New("code", c.T("auth.2fa.invalid")), bluebird.M{"enabled": true}, render.Title("auth.2fa.settings"))
 	}
-	user.TOTPSecret = ""
 	user.TOTPEnabled = false
-	user.TOTPLastStep = 0
-	user.RecoveryCodes = ""
+	user.TOTPSecret, user.TOTPLastStep, user.RecoveryCodes = "", 0, ""
 	if err := model.Update(c, &user, "totp_secret", "totp_enabled", "totp_last_step", "recovery_codes"); err != nil {
 		return err
 	}
@@ -354,8 +368,10 @@ func ForgotPassword(c *bluebird.Ctx) error {
 	if err != nil && !errors.Is(err, model.ErrNotFound) {
 		return err
 	}
-	if err == nil && user.Active {
-		tok, err := auth.Encrypt(passwordResetToken{
+	// The answer is always the same: it does not reveal if the email exists nor
+	// that the limit was reached.
+	if err == nil && user.Active && resetEmails.Allow(in.Email).Allowed {
+		tok, err := auth.EncryptFor("password-reset", passwordResetToken{
 			UID:    user.ID,
 			Email:  user.Email,
 			PwdSig: pwdSig(user.Password),
@@ -372,9 +388,14 @@ func ForgotPassword(c *bluebird.Ctx) error {
 			Text:    fmt.Sprintf("%s\n\n%s\n", c.T("auth.forgot.email_body"), link),
 			HTML:    fmt.Sprintf("<p>%s</p><p><a href=%q>%s</a></p>", template.HTMLEscapeString(c.T("auth.forgot.email_body")), link, template.HTMLEscapeString(c.T("auth.reset.submit"))),
 		}
-		if err := mail.Default().Send(c, msg); err != nil {
-			return err
-		}
+		// In the background: the response time does not reveal if the email exists.
+		go func() {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			if err := mail.Default().Send(ctx, msg); err != nil {
+				slog.Error("password reset email not sent", "error", err)
+			}
+		}()
 	}
 	c.Flash(c.T("auth.forgot.sent"), "success")
 	return c.Redirect("/forgot-password")
@@ -403,6 +424,10 @@ func ResetPassword(c *bluebird.Ctx) error {
 	if err := model.Update(c, &user, "password"); err != nil {
 		return err
 	}
+	if err := auth.RevokeUser(user.ID); err != nil { // whoever knew the old password is logged out
+		return err
+	}
+	loginAttempts.Reset(user.Email)
 	c.Flash(c.T("auth.reset.done"), "success")
 	return c.Redirect("/login")
 }
@@ -412,7 +437,7 @@ func verifyResetToken(c *bluebird.Ctx, raw string) (models.User, bool) {
 		return models.User{}, false
 	}
 	var tok passwordResetToken
-	if err := auth.Decrypt(raw, &tok); err != nil || tok.UID == 0 || time.Now().Unix() > tok.Exp {
+	if err := auth.DecryptFor("password-reset", raw, &tok); err != nil || tok.UID == 0 || time.Now().Unix() > tok.Exp {
 		return models.User{}, false
 	}
 	user, err := model.Query[models.User](c).WithHidden().WhereEq("id", tok.UID).First()
@@ -433,7 +458,7 @@ func readPending2FA(c *bluebird.Ctx) (twoFactorPending, bool) {
 		return twoFactorPending{}, false
 	}
 	var p twoFactorPending
-	if err := auth.Decrypt(tok, &p); err != nil || p.UID == 0 || time.Now().Unix() > p.Exp {
+	if err := auth.DecryptFor("2fa-pending", tok, &p); err != nil || p.UID == 0 || time.Now().Unix() > p.Exp {
 		return twoFactorPending{}, false
 	}
 	return p, true
@@ -445,7 +470,7 @@ func readSetupSecret(c *bluebird.Ctx, uid int64) (string, bool) {
 		return "", false
 	}
 	var s twoFactorSetup
-	if err := auth.Decrypt(tok, &s); err != nil || s.UID != uid || s.Secret == "" || time.Now().Unix() > s.Exp {
+	if err := auth.DecryptFor("2fa-setup", tok, &s); err != nil || s.UID != uid || s.Secret == "" || time.Now().Unix() > s.Exp {
 		return "", false
 	}
 	return s.Secret, true
@@ -456,7 +481,7 @@ func getOrCreateSetupSecret(c *bluebird.Ctx, uid int64) (string, error) {
 		return secret, nil
 	}
 	secret := otp.GenerateSecret()
-	tok, err := auth.Encrypt(twoFactorSetup{
+	tok, err := auth.EncryptFor("2fa-setup", twoFactorSetup{
 		UID:    uid,
 		Secret: secret,
 		Exp:    time.Now().Add(10 * time.Minute).Unix(),
@@ -495,24 +520,4 @@ func clearCookie(c *bluebird.Ctx, name string) {
 		Secure:   config.SecureCookies(),
 		SameSite: http.SameSiteLaxMode,
 	})
-}
-
-func isSixDigits(s string) bool {
-	if len(s) != 6 {
-		return false
-	}
-	for i := 0; i < 6; i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return false
-		}
-	}
-	return true
-}
-
-// safeRedirect only allows local paths (prevents open redirects).
-func safeRedirect(to, fallback string) string {
-	if strings.HasPrefix(to, "/") && !strings.HasPrefix(to, "//") && !strings.HasPrefix(to, "/\\") {
-		return to
-	}
-	return fallback
 }

@@ -33,7 +33,7 @@ func IssueToken(id Identity, ttl time.Duration) (string, error) {
 	if id.SessionID == "" {
 		id.SessionID = newSessionID()
 	}
-	id.IssuedAt = now.Unix()
+	id.IssuedAt = issuedAt(id.ID, now)
 	id.ExpiresAt = now.Add(ttl).Unix()
 	return SignJWT(map[string]any{
 		"sub": strconv.FormatInt(id.ID, 10), "id": id.ID, "role": id.Role, "name": id.Name, "email": id.Email,

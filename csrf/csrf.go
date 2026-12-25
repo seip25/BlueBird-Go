@@ -8,7 +8,8 @@
 //     {{ .CSRF }} (hidden input) or {{ .CSRFToken }}; bluebird.js sends it
 //     automatically from <meta name="csrf-token">.
 //
-// Requests with "Authorization: Bearer" (API clients) skip the token check.
+// API clients ("Authorization: Bearer" or "X-API-Key", without a session cookie)
+// skip the token check.
 package csrf
 
 import (
@@ -78,7 +79,7 @@ func Middleware(opts ...Options) func(http.Handler) http.Handler {
 			}
 			r = r.WithContext(context.WithValue(r.Context(), ctxKey{}, token))
 
-			if isSafe(r.Method) || isExempt(r.URL.Path) || hasBearer(r) || (o.Skip != nil && o.Skip(r)) {
+			if isSafe(r.Method) || isExempt(r.URL.Path) || isAPIClient(r) || (o.Skip != nil && o.Skip(r)) {
 				next.ServeHTTP(w, r)
 				return
 			}
@@ -109,15 +110,13 @@ func isSafe(m string) bool {
 	return m == http.MethodGet || m == http.MethodHead || m == http.MethodOptions || m == http.MethodTrace
 }
 
-func hasBearer(r *http.Request) bool {
+func isAPIClient(r *http.Request) bool {
 	h := r.Header.Get("Authorization")
-	if len(h) <= 7 || !strings.EqualFold(h[:7], "bearer ") {
+	bearer := len(h) > 7 && strings.EqualFold(h[:7], "bearer ") && strings.TrimSpace(h[7:]) != ""
+	if !bearer && strings.TrimSpace(r.Header.Get("X-API-Key")) == "" {
 		return false
 	}
-	if strings.TrimSpace(h[7:]) == "" {
-		return false
-	}
-	// A browser never adds Authorization by itself, but a cookie-authenticated
+	// A browser never adds these headers by itself, but a cookie-authenticated
 	// form could; only skip when there is no non-empty session cookie.
 	c, err := r.Cookie(config.Get("SESSION_COOKIE", "bb_session"))
 	return err != nil || c.Value == ""

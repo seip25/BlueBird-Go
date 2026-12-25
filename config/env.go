@@ -24,7 +24,7 @@ func Parse(src string, lookup func(string) string) (map[string]string, error) {
 		}
 		return ""
 	}
-	lines := strings.Split(strings.ReplaceAll(src, "\r\n", "\n"), "\n")
+	lines := strings.Split(strings.ReplaceAll(strings.TrimPrefix(src, "\ufeff"), "\r\n", "\n"), "\n")
 	for i := 0; i < len(lines); i++ {
 		line := strings.TrimSpace(lines[i])
 		if line == "" || strings.HasPrefix(line, "#") {
@@ -57,6 +57,7 @@ func Parse(src string, lookup func(string) string) (map[string]string, error) {
 				return nil, fmt.Errorf("line %d: unterminated quote", i+1)
 			}
 			value = raw[1 : end+1]
+		case strings.HasPrefix(raw, "#"): // KEY=   # comment
 		default:
 			if idx := strings.Index(raw, " #"); idx >= 0 {
 				raw = strings.TrimSpace(raw[:idx])

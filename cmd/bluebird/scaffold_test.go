@@ -107,7 +107,7 @@ func TestNewMinimalAndMakeGenerators(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read invoice.go: %v", err)
 	}
-	if !strings.Contains(string(invBytes), "model.Base") || strings.Contains(string(invBytes), "model.Model") || !strings.Contains(string(invBytes), `db:"unique"`) || !strings.Contains(string(invBytes), `*string`) {
+	if !strings.Contains(string(invBytes), "model.Base") || strings.Contains(string(invBytes), "model.Model") || !strings.Contains(string(invBytes), `db:"number,size:200,unique"`) || !strings.Contains(string(invBytes), `*string`) {
 		t.Fatalf("unexpected generated model:\n%s", invBytes)
 	}
 }

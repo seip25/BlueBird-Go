@@ -26,7 +26,7 @@ import (
 	"time"
 
 	"github.com/seip25/bluebird-go/config"
-	_ "modernc.org/sqlite" // default driver
+	"modernc.org/sqlite" // default driver
 )
 
 // Dialect names.
@@ -341,10 +341,63 @@ func (d *DB) BackupTo(ctx context.Context, destPath string) error {
 	if _, err := d.w.ExecContext(ctx, "VACUUM INTO ?", tmp); err != nil {
 		return fmt.Errorf("db: vacuum into: %w", err)
 	}
+	if err := os.Chmod(tmp, 0o600); err != nil { // it has every user and hash
+		return fmt.Errorf("db: backup chmod: %w", err)
+	}
 	if err := os.Rename(tmp, dest); err != nil {
 		return fmt.Errorf("db: backup rename: %w", err)
 	}
 	return nil
+}
+
+// RestoreFrom replaces the content of a SQLite database with the one in file
+// (an uncompressed .db). The database stays open: connections see the new data
+// on their next query, there is no need to restart the app.
+func (d *DB) RestoreFrom(ctx context.Context, file string) error {
+	if d.dialect != SQLite {
+		return errors.New("db: RestoreFrom supports SQLite only (use pg_restore / mysql)")
+	}
+	if d.InTx(ctx) {
+		return errors.New("db: cannot run RestoreFrom inside an active transaction")
+	}
+	src, err := sql.Open("sqlite", (&url.URL{Scheme: "file", Opaque: (&url.URL{Path: filepath.ToSlash(file)}).EscapedPath(), RawQuery: "mode=ro"}).String())
+	if err != nil {
+		return err
+	}
+	var check string
+	err = src.QueryRowContext(ctx, "PRAGMA quick_check").Scan(&check)
+	_ = src.Close()
+	if err == nil && check != "ok" {
+		err = errors.New(check)
+	}
+	if err != nil {
+		return fmt.Errorf("db: %s is not a valid database: %w", file, err)
+	}
+	conn, err := d.w.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	return conn.Raw(func(dc any) error {
+		r, ok := dc.(interface {
+			NewRestore(string) (*sqlite.Backup, error)
+		})
+		if !ok {
+			return errors.New("db: the SQLite driver cannot restore")
+		}
+		b, err := r.NewRestore(file)
+		if err != nil {
+			return fmt.Errorf("db: restore: %w", err)
+		}
+		_, err = b.Step(-1)
+		if ferr := b.Finish(); err == nil {
+			err = ferr
+		}
+		if err != nil {
+			return fmt.Errorf("db: restore: %w", err)
+		}
+		return nil
+	})
 }
 
 // Backup writes a consistent online SQLite backup of the default (or context) database to destPath.
