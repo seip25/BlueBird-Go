@@ -15,6 +15,25 @@ import (
 
 var jwtHeader = b64.EncodeToString([]byte(`{"alg":"HS256","typ":"JWT"}`))
 
+// verifyKeys returns the keys that may have signed a token: the current one
+// first, then the ones being replaced (JWT_PREVIOUS_SECRETS, APP_PREVIOUS_KEYS).
+func verifyKeys() ([][]byte, error) {
+	key, err := jwtKey()
+	if err != nil {
+		return nil, err
+	}
+	keys := [][]byte{key}
+	for _, s := range config.List("JWT_PREVIOUS_SECRETS") {
+		if len(s) >= 32 {
+			keys = append(keys, []byte(s))
+		}
+	}
+	for _, k := range previousKeys() {
+		keys = append(keys, deriveFrom(k, "jwt"))
+	}
+	return keys, nil
+}
+
 func jwtKey() ([]byte, error) {
 	// JWT_SECRET (if set) is used as-is so other services can verify tokens.
 	if s := config.Get("JWT_SECRET"); len(s) >= 32 {
@@ -42,7 +61,10 @@ func IssueToken(id Identity, ttl time.Duration) (string, error) {
 	})
 }
 
-// SignJWT signs arbitrary claims with HS256.
+// SignJWT signs arbitrary claims with HS256. A token with "id" or "sub" is also
+// a valid login for that user: for any other use (invitations, links in a
+// mail) add the claim "use", which makes the login reject it, or better call
+// EncryptFor.
 func SignJWT(claims map[string]any) (string, error) {
 	key, err := jwtKey()
 	if err != nil {
@@ -80,14 +102,21 @@ func ParseJWT(token string) (map[string]any, error) {
 	if json.Unmarshal(head, &h) != nil || h.Alg != "HS256" {
 		return nil, errors.New("auth: unsupported jwt algorithm")
 	}
-	key, err := jwtKey()
+	keys, err := verifyKeys()
 	if err != nil {
 		return nil, err
 	}
-	m := hmac.New(sha256.New, key)
-	m.Write([]byte(parts[0] + "." + parts[1]))
 	sig, err := b64.DecodeString(parts[2])
-	if err != nil || subtle.ConstantTimeCompare(sig, m.Sum(nil)) != 1 {
+	if err != nil {
+		return nil, errors.New("auth: invalid jwt signature")
+	}
+	valid := false
+	for _, key := range keys {
+		m := hmac.New(sha256.New, key)
+		m.Write([]byte(parts[0] + "." + parts[1]))
+		valid = valid || subtle.ConstantTimeCompare(sig, m.Sum(nil)) == 1
+	}
+	if !valid {
 		return nil, errors.New("auth: invalid jwt signature")
 	}
 	body, err := b64.DecodeString(parts[1])
@@ -115,6 +144,9 @@ func VerifyJWT(token string) (*Identity, error) {
 	c, err := ParseJWT(token)
 	if err != nil {
 		return nil, err
+	}
+	if use, _ := c["use"].(string); use != "" && use != "access" {
+		return nil, errors.New("auth: this jwt is not an access token")
 	}
 	id := &Identity{}
 	if v, ok := num(c["id"]); ok {

@@ -523,6 +523,10 @@ func (q *Queue) Recover(ctx context.Context) (int64, error) {
 
 // Prune deletes the finished jobs older than age. Failed jobs are kept.
 func (q *Queue) Prune(ctx context.Context, age time.Duration) (int64, error) {
+	return q.prune(ctx, StatusDone, age)
+}
+
+func (q *Queue) prune(ctx context.Context, status string, age time.Duration) (int64, error) {
 	if err := q.EnsureSchema(ctx); err != nil {
 		return 0, err
 	}
@@ -530,7 +534,7 @@ func (q *Queue) Prune(ctx context.Context, age time.Duration) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	res, err := d.Exec(ctx, `DELETE FROM bb_jobs WHERE status = ? AND updated_at < ?`, StatusDone, time.Now().Add(-age).UnixMilli())
+	res, err := d.Exec(ctx, `DELETE FROM bb_jobs WHERE status = ? AND updated_at < ?`, status, time.Now().Add(-age).UnixMilli())
 	return res.RowsAffected, err
 }
 
@@ -627,6 +631,35 @@ func (q *Queue) Retry(ctx context.Context, id string) error {
 	}
 	q.notify()
 	return nil
+}
+
+// RetryFailed puts every failed job back in the queue (only those called name,
+// if given) and returns how many.
+func (q *Queue) RetryFailed(ctx context.Context, name string) (int64, error) {
+	if err := q.EnsureSchema(ctx); err != nil {
+		return 0, err
+	}
+	d, err := q.conn(ctx)
+	if err != nil {
+		return 0, err
+	}
+	nowMs := time.Now().UnixMilli()
+	query := `UPDATE bb_jobs SET status = ?, attempts = 0, run_at = ?, last_error = '', updated_at = ? WHERE status = ?`
+	args := []any{StatusPending, nowMs, nowMs, StatusFailed}
+	if name != "" {
+		query += ` AND name = ?`
+		args = append(args, name)
+	}
+	res, err := d.Exec(ctx, query, args...)
+	if err == nil && res.RowsAffected > 0 {
+		q.notify()
+	}
+	return res.RowsAffected, err
+}
+
+// PruneFailed deletes the failed jobs older than age.
+func (q *Queue) PruneFailed(ctx context.Context, age time.Duration) (int64, error) {
+	return q.prune(ctx, StatusFailed, age)
 }
 
 // Delete removes a job record by ID.

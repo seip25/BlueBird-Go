@@ -25,7 +25,7 @@
         <x-badge tone="success" dot>{{ .T "auth.2fa.active_badge" }}</x-badge>
       </div>
       <x-form action="/account/2fa/disable" native class="space-y-4">
-        <x-otp-input name="code" :label='.T "auth.2fa.code"' :error='.Err "code"' required />
+        <x-otp-input name="code" :length="10" :label='.T "auth.2fa.code_or_recovery"' placeholder="000000" :error='.Err "code"' required />
         <x-button type="submit" variant="destructive">{{ .T "auth.2fa.disable" }}</x-button>
       </x-form>
     </x-card>

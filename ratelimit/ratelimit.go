@@ -45,10 +45,12 @@ type window struct {
 	prev  int
 }
 
-// Limiter is a sliding-window limiter. It is in-memory per process.
+// Limiter is a sliding-window limiter. It is in-memory per process; Shared
+// keeps the counters in the database.
 type Limiter struct {
 	max    int
 	window time.Duration
+	shared *sharedStore
 	mu     sync.Mutex
 	keys   map[string]*window
 	last   time.Time
@@ -69,6 +71,14 @@ func New(max int, per time.Duration) *Limiter {
 func (l *Limiter) Allow(key string) Result {
 	key = shortKey(key)
 	now := time.Now()
+	if l.shared != nil {
+		if res, err := l.shared.allow(l, key, now); err == nil {
+			return res
+		} else {
+			// Without the database the limit still works, per process.
+			l.shared.warn(err)
+		}
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.cleanup(now)
@@ -112,6 +122,11 @@ func (l *Limiter) Reset(key string) {
 	l.mu.Lock()
 	delete(l.keys, key)
 	l.mu.Unlock()
+	if l.shared != nil {
+		if err := l.shared.reset(key); err != nil {
+			l.shared.warn(err)
+		}
+	}
 }
 
 // shortKey bounds the memory used by keys that come from the request.
@@ -119,6 +134,10 @@ func shortKey(key string) string {
 	if len(key) <= 128 {
 		return key
 	}
+	return hashKey(key)
+}
+
+func hashKey(key string) string {
 	sum := sha256.Sum256([]byte(key))
 	return "sha256:" + hex.EncodeToString(sum[:])
 }

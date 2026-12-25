@@ -117,3 +117,18 @@ func LocalPath(to, fallback string) string {
 	}
 	return to
 }
+
+// PathHasPrefix reports whether path is prefix or is inside it, by whole
+// segments: "/api/hook" matches /api/hook and /api/hook/1 but not
+// /api/hooks-admin. A prefix that ends in "*" matches any path starting with it.
+func PathHasPrefix(path, prefix string) bool {
+	prefix = strings.TrimSpace(prefix)
+	if p, ok := strings.CutSuffix(prefix, "*"); ok {
+		return p != "" && (strings.HasPrefix(path, p) || path == strings.TrimSuffix(p, "/"))
+	}
+	if prefix == "" {
+		return false
+	}
+	p := strings.TrimSuffix(prefix, "/")
+	return path == p || strings.HasPrefix(path, p+"/")
+}

@@ -11,7 +11,7 @@
     {{ end }}
     <div class="mt-6 flex flex-wrap justify-center gap-2.5">
       <a href="/" class="inline-flex h-9 items-center justify-center rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground shadow-xs transition hover:bg-primary/90">{{ $.T "bluebird.home" }}</a>
-      <button type="button" onclick="location.reload()" class="inline-flex h-9 items-center justify-center rounded-lg border border-input bg-background px-4 text-sm font-medium text-foreground shadow-xs transition hover:bg-accent hover:text-accent-foreground cursor-pointer">{{ $.T "bluebird.retry" }}</button>
+      <button type="button" data-reload-page onclick="location.reload()" class="inline-flex h-9 items-center justify-center rounded-lg border border-input bg-background px-4 text-sm font-medium text-foreground shadow-xs transition hover:bg-accent hover:text-accent-foreground cursor-pointer">{{ $.T "bluebird.retry" }}</button>
     </div>
   </div>
 </section>

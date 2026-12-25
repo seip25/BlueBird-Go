@@ -16,8 +16,12 @@ import (
 	"context"
 	"encoding/xml"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/seip25/bluebird-go/netutil"
 )
 
 // DefaultDisallow are excluded from the sitemap and disallowed in robots.txt.
@@ -75,6 +79,9 @@ func (s *Sitemap) Add(path string, opts ...Option) {
 		}
 		loc = s.Base + path
 	}
+	if s.seen == nil {
+		s.seen = map[string]bool{}
+	}
 	if s.seen[loc] {
 		return
 	}
@@ -86,11 +93,20 @@ func (s *Sitemap) Add(path string, opts ...Option) {
 	s.URLs = append(s.URLs, u)
 }
 
-// AddLocalized adds path for each language as /<lang><path> with hreflang alternates.
+// AddLocalized adds path for each language as /<lang><path> with hreflang
+// alternates. The first language is also the "x-default" one.
 func (s *Sitemap) AddLocalized(path string, langs []string, opts ...Option) {
+	if path == "/" {
+		path = ""
+	} else if path != "" && !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
 	alts := map[string]string{}
-	for _, l := range langs {
+	for i, l := range langs {
 		alts[l] = s.Base + "/" + l + path
+		if i == 0 && len(langs) > 1 {
+			alts["x-default"] = alts[l]
+		}
 	}
 	for _, l := range langs {
 		o := append([]Option{}, opts...)
@@ -117,7 +133,8 @@ func (s *Sitemap) XML() []byte {
 		if u.Priority > 0 {
 			b.WriteString(fmt.Sprintf("    <priority>%.1f</priority>\n", u.Priority))
 		}
-		for lang, href := range u.Alternates {
+		for _, lang := range slices.Sorted(maps.Keys(u.Alternates)) { // same output every time
+			href := u.Alternates[lang]
 			b.WriteString(`    <xhtml:link rel="alternate" hreflang="` + esc(lang) + `" href="` + esc(href) + `"/>` + "\n")
 		}
 		b.WriteString("  </url>\n")
@@ -168,13 +185,32 @@ type Options struct {
 	NoAuto   bool                                        // do not add static routes automatically
 }
 
-// IsPrivate reports whether path matches one of the prefixes.
+// IsPrivate reports whether path is, or is inside, one of the prefixes:
+// "/admin" matches /admin and /admin/users, but not /administracion. Use
+// "/admin*" to match any path that starts with it.
 func IsPrivate(path string, prefixes []string) bool {
 	for _, p := range prefixes {
-		p = strings.TrimSuffix(p, "*")
-		if path == strings.TrimSuffix(p, "/") || strings.HasPrefix(path, p) {
+		if netutil.PathHasPrefix(path, p) {
 			return true
 		}
 	}
 	return false
+}
+
+// RobotsRules returns the robots.txt rules for the same prefixes as IsPrivate
+// ("Disallow: /admin" alone would also hide /administracion from Google).
+func RobotsRules(prefixes []string) []string {
+	var out []string
+	for _, p := range prefixes {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		if strings.ContainsAny(p, "*$") || strings.HasSuffix(p, "/") {
+			out = append(out, p)
+			continue
+		}
+		out = append(out, p+"$", p+"/", p+"?")
+	}
+	return out
 }

@@ -34,7 +34,7 @@
         <x-badge tone="success" dot>Protegido con 2FA</x-badge>
       </div>
       <x-form :action='print .Prefix "/2fa/disable"' native class="space-y-4">
-        <x-otp-input name="code" label="Ingresá un código actual para desactivar 2FA" :error='.Err "code"' required />
+        <x-otp-input name="code" :length="10" label="Ingresá un código actual o de recuperación para desactivar 2FA" :error='.Err "code"' required />
         <x-button type="submit" variant="destructive">Desactivar 2FA</x-button>
       </x-form>
     </x-card>

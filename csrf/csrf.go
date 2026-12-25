@@ -41,8 +41,8 @@ type Options struct {
 	Skip func(*http.Request) bool
 }
 
-// SkipPrefixes returns Options that exempt any request whose URL path starts
-// with one of the given prefixes.
+// SkipPrefixes returns Options that exempt the given paths and what is inside
+// them, by whole segments (see netutil.PathHasPrefix).
 func SkipPrefixes(prefixes ...string) Options {
 	return Options{Exempt: prefixes}
 }
@@ -60,8 +60,7 @@ func Middleware(opts ...Options) func(http.Handler) http.Handler {
 	}
 	isExempt := func(path string) bool {
 		for _, p := range exempt {
-			p = strings.TrimSpace(strings.TrimSuffix(p, "*"))
-			if p != "" && strings.HasPrefix(path, p) {
+			if netutil.PathHasPrefix(path, p) {
 				return true
 			}
 		}

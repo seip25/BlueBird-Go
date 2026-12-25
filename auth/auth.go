@@ -113,9 +113,25 @@ func derive(purpose string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	return deriveFrom(k, purpose), nil
+}
+
+// previousKeys returns the keys of APP_PREVIOUS_KEYS: they open what was
+// sealed or signed with them, and never seal anything new.
+func previousKeys() [][]byte {
+	var out [][]byte
+	for _, k := range config.List("APP_PREVIOUS_KEYS") {
+		if k = strings.TrimPrefix(k, "base64:"); len(k) >= 32 {
+			out = append(out, []byte(k))
+		}
+	}
+	return out
+}
+
+func deriveFrom(k []byte, purpose string) []byte {
 	m := hmac.New(sha256.New, k)
 	m.Write([]byte("bluebird:" + purpose))
-	return m.Sum(nil), nil
+	return m.Sum(nil)
 }
 
 var b64 = base64.RawURLEncoding
@@ -148,6 +164,27 @@ func DecryptFor(purpose, token string, v any) error {
 	return open("seal:"+purpose, sealedPrefix, token, v)
 }
 
+// Reseal seals a value of Encrypt (or of EncryptFor, giving its purpose) again
+// with the current key when it was sealed with one of APP_PREVIOUS_KEYS, and
+// returns it unchanged otherwise. Stored values such as 2FA secrets need it
+// before the old key is removed: see the command key:reseal.
+func Reseal(token string, purpose ...string) (sealed string, changed bool, err error) {
+	name, prefix := "session", sessionPrefix
+	if len(purpose) > 0 {
+		name, prefix = purpose[0], sealedPrefix
+	}
+	var v json.RawMessage
+	old, err := openAny(name, prefix, token, &v)
+	if err != nil || !old {
+		return token, false, err
+	}
+	fresh, err := seal(name, prefix, v)
+	if err != nil {
+		return token, false, err
+	}
+	return fresh, true, nil
+}
+
 func seal(purpose, prefix string, v any) (string, error) {
 	key, err := derive(purpose)
 	if err != nil {
@@ -168,10 +205,29 @@ func seal(purpose, prefix string, v any) (string, error) {
 }
 
 func open(purpose, prefix, token string, v any) error {
+	_, err := openAny(purpose, prefix, token, v)
+	return err
+}
+
+// openAny reports whether the token was sealed with a previous key.
+func openAny(purpose, prefix, token string, v any) (old bool, err error) {
 	key, err := derive(purpose)
 	if err != nil {
-		return err
+		return false, err
 	}
+	err = openWith(key, prefix, token, v)
+	if err == nil {
+		return false, nil
+	}
+	for _, k := range previousKeys() {
+		if openWith(deriveFrom(k, purpose), prefix, token, v) == nil {
+			return true, nil
+		}
+	}
+	return false, err
+}
+
+func openWith(key []byte, prefix, token string, v any) error {
 	raw, ok := strings.CutPrefix(token, prefix)
 	if !ok {
 		return errors.New("auth: invalid token")
@@ -289,16 +345,30 @@ func Parse(token string) (*Identity, error) {
 	if err != nil {
 		return nil, err
 	}
-	if id.ExpiresAt != 0 && time.Now().Unix() > id.ExpiresAt {
-		return nil, errors.New("auth: session expired")
-	}
-	if id.SessionID != "" && IsRevoked(id.SessionID) {
-		return nil, errors.New("auth: session revoked")
-	}
-	if cut := userCutoff(id.ID); cut != 0 && id.IssuedAt <= cut {
-		return nil, errors.New("auth: session revoked")
+	if err := Check(&id); err != nil {
+		return nil, err
 	}
 	return &id, nil
+}
+
+// Check reports whether an identity obtained earlier is still good: not
+// expired, logged out nor revoked. Long connections (WebSocket, SSE) call it
+// again while they are open; requests are already checked.
+func Check(id *Identity) error {
+	if id == nil {
+		return errors.New("auth: no session")
+	}
+	if id.ExpiresAt != 0 && time.Now().Unix() > id.ExpiresAt {
+		return errors.New("auth: session expired")
+	}
+	if id.SessionID != "" && IsRevoked(id.SessionID) {
+		return errors.New("auth: session revoked")
+	}
+	// IssuedAt is 0 only in identities that do not come from a token (tests).
+	if cut := userCutoff(id.ID); cut != 0 && id.IssuedAt != 0 && id.IssuedAt <= cut {
+		return errors.New("auth: session revoked")
+	}
+	return nil
 }
 
 type ctxKey struct{}

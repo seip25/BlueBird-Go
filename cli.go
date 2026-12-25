@@ -304,7 +304,7 @@ func (a *App) registerCommands() {
 		file := filepath.Join(a.Dir, ".env")
 		if data, err := os.ReadFile(file); err == nil && !*force {
 			if vals, err := config.Parse(string(data), nil); err == nil && vals["APP_KEY"] != "" {
-				return errors.New(".env already has an APP_KEY. Replacing it logs everyone out and makes the 2FA secrets unreadable; use --force to do it anyway")
+				return errors.New(".env already has an APP_KEY. Replacing it logs everyone out and makes the 2FA secrets unreadable: use key:rotate, which keeps the old one readable (or --force to do it anyway)")
 			}
 		}
 		if err := writeEnvKey(file, "APP_KEY", key); err != nil {
@@ -313,6 +313,45 @@ func (a *App) registerCommands() {
 		fmt.Println("APP_KEY written to .env")
 		return nil
 	})
+	a.Command("key:rotate", "Replace APP_KEY in .env keeping the current one in APP_PREVIOUS_KEYS (nobody is logged out)", func(ctx context.Context, args []string) error {
+		file := filepath.Join(a.Dir, ".env")
+		data, err := os.ReadFile(file)
+		if err != nil {
+			return err
+		}
+		vals, err := config.Parse(string(data), nil)
+		if err != nil {
+			return err
+		}
+		old := vals["APP_KEY"]
+		if len(strings.TrimPrefix(old, "base64:")) < 32 {
+			return errors.New(".env has no valid APP_KEY to rotate: use key:generate --write")
+		}
+		previous := old
+		if p := strings.TrimSpace(vals["APP_PREVIOUS_KEYS"]); p != "" {
+			previous += "," + p
+		}
+		// The old key first: a failure between the two writes loses nothing.
+		if err := writeEnvKey(file, "APP_PREVIOUS_KEYS", previous); err != nil {
+			return err
+		}
+		if err := writeEnvKey(file, "APP_KEY", config.GenerateKey()); err != nil {
+			return err
+		}
+		fmt.Println("APP_KEY replaced; the old one is in APP_PREVIOUS_KEYS.")
+		fmt.Println("Next: 1) restart the app  2) run key:reseal  3) after SESSION_TTL (7 days by default) empty APP_PREVIOUS_KEYS")
+		return nil
+	})
+	a.Command("key:reseal", "Seal the stored 2FA secrets again with the current APP_KEY [table.column…]", func(ctx context.Context, args []string) error {
+		n, err := a.resealColumns(ctx, args)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("%d value(s) sealed with the current APP_KEY.\n", n)
+		return nil
+	})
+	a.registerAccountCommands()
+	a.registerJobCommands()
 	a.Command("db:backup", "Copy the SQLite database to storage/backups (--gzip, --keep N, --out file)", func(ctx context.Context, args []string) error {
 		fs := flag.NewFlagSet("db:backup", flag.ContinueOnError)
 		useGzip := fs.Bool("gzip", false, "compress backup with gzip (.db.gz)")

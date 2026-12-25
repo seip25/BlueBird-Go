@@ -177,7 +177,7 @@ func carousel(slides any, opts ...map[string]any) template.HTML {
 				caption += `</div>`
 			}
 			inner = `<div class="relative w-full h-full bg-slate-200 dark:bg-slate-800">` + img + caption + `</div>`
-			if href := str(v["href"], ""); href != "" && !strings.HasPrefix(strings.ToLower(strings.TrimSpace(href)), "javascript:") {
+			if href := safeHref(str(v["href"], "")); href != "" {
 				inner = `<a href="` + esc(href) + `" class="block w-full h-full">` + inner + `</a>`
 			}
 		default:
@@ -187,6 +187,26 @@ func carousel(slides any, opts ...map[string]any) template.HTML {
 	}
 	return template.HTML(fmt.Sprintf(`<div id="%s" class="carousel relative overflow-hidden rounded-2xl %s" data-carousel data-carousel-autoplay="%d" data-carousel-loop="%t" data-carousel-arrows="%t" data-carousel-indicators="%t">%s</div>`,
 		id, esc(str(o["class"], "")), int(toI(o["autoplay"])), boolOpt(o, "loop", true), boolOpt(o, "arrows", true), boolOpt(o, "indicators", true), strings.Join(items, "")))
+}
+
+// safeHref returns "" for links that run code. Browsers drop spaces, tabs and
+// newlines, so "java\nscript:" is "javascript:": only known schemes pass.
+func safeHref(href string) string {
+	clean := strings.Map(func(r rune) rune {
+		if r <= 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, href)
+	scheme, _, ok := strings.Cut(clean, ":")
+	if !ok || strings.ContainsAny(scheme, "/?#") { // a path
+		return href
+	}
+	switch strings.ToLower(scheme) {
+	case "http", "https", "mailto", "tel":
+		return href
+	}
+	return ""
 }
 
 func str(v any, def string) string {

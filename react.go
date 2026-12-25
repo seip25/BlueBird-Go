@@ -168,14 +168,32 @@ func (a *App) readViteManifest() (version string, jsFiles, cssFiles []string, ok
 	for _, c := range entry.CSS {
 		addCSS(c)
 	}
-	for _, imp := range entry.Imports {
-		if dep, exists := manifest[imp]; exists {
+	seenImport := map[string]bool{}
+	var follow func(imports []string)
+	follow = func(imports []string) { // the imports of an import also have CSS
+		for _, imp := range imports {
+			dep, exists := manifest[imp]
+			if !exists || seenImport[imp] {
+				continue
+			}
+			seenImport[imp] = true
 			for _, c := range dep.CSS {
 				addCSS(c)
 			}
+			follow(dep.Imports)
 		}
 	}
+	follow(entry.Imports)
 	return version, jsFiles, cssFiles, true
+}
+
+// publicIdentity is what the browser gets of the session: not its id nor
+// Data, which the cookie keeps encrypted.
+func publicIdentity(id *auth.Identity) any {
+	if id == nil {
+		return nil
+	}
+	return M{"id": id.ID, "name": id.Name, "email": id.Email, "role": id.Role, "perms": append([]string{}, id.Permissions...)}
 }
 
 // IsReact reports whether the request is an internal hybrid React navigation
@@ -240,7 +258,7 @@ func (c *Ctx) React(component string, props M, opts ...render.Option) error {
 		merged[k] = v
 	}
 	if _, exists := merged["auth"]; !exists {
-		merged["auth"] = M{"user": auth.Current(c.R)}
+		merged["auth"] = M{"user": publicIdentity(auth.Current(c.R))}
 	}
 	if _, exists := merged["flashes"]; !exists {
 		merged["flashes"] = FlashesFromContext(c.R.Context())
@@ -274,6 +292,9 @@ func (c *Ctx) React(component string, props M, opts ...render.Option) error {
 	if c.IsReact() {
 		c.W.Header().Set(reactHeader, "1")
 		c.W.Header().Set("Cache-Control", "no-store")
+		if p.Status != 0 {
+			return c.Status(p.Status).JSON(payload)
+		}
 		return c.JSON(payload)
 	}
 
@@ -332,6 +353,9 @@ func (c *Ctx) React(component string, props M, opts ...render.Option) error {
 	}
 
 	c.W.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if cc := c.W.Header().Get("Cache-Control"); auth.Current(c.R) != nil && (cc == "" || strings.Contains(strings.ToLower(cc), "public")) {
+		c.W.Header().Set("Cache-Control", "private, no-cache")
+	}
 	c.W.WriteHeader(status)
 	_, err = c.W.Write(buf.Bytes())
 	return err

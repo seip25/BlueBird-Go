@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"regexp"
 	"strconv"
@@ -429,6 +430,8 @@ func NormalizePage(page, limit, maxLimit int) (int, int) {
 	if limit > maxLimit {
 		limit = maxLimit
 	}
+	// ?page=9223372036854775807 would overflow the offset to a negative number.
+	page = min(page, math.MaxInt32)
 	return page, limit
 }
 

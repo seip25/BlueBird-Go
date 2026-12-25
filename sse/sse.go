@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/seip25/bluebird-go/auth"
 )
 
 var newlines = strings.NewReplacer("\r\n", "\n", "\r", "\n")
@@ -206,11 +208,16 @@ func (b *Broker) Serve(w http.ResponseWriter, r *http.Request, topic string) err
 	ticker := time.NewTicker(ka)
 	defer ticker.Stop()
 	_ = s.Retry(3 * time.Second)
+	user := auth.Current(r)
 	for {
 		select {
 		case <-s.Done():
 			return nil
 		case <-ticker.C:
+			// The session was only checked when the stream opened.
+			if user != nil && auth.Check(user) != nil {
+				return nil
+			}
 			if err := s.Comment("ping"); err != nil {
 				return nil
 			}

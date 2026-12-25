@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"strconv"
 	"strings"
@@ -319,7 +320,7 @@ func coerceFieldValue(f *model.Field, raw string) (any, error) {
 			return float64(0), nil
 		}
 		n, err := strconv.ParseFloat(raw, 64)
-		if err != nil {
+		if err != nil || math.IsNaN(n) || math.IsInf(n, 0) {
 			return nil, &fieldError{f.Column, "Debe ser un número"}
 		}
 		return n, nil

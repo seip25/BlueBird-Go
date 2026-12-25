@@ -212,7 +212,24 @@ func Create[T any](ctx context.Context, v *T, keep ...string) error {
 	if err != nil {
 		return err
 	}
-	d := dbFor(ctx, meta)
+	return create(ctx, v, rv, meta, dbFor(ctx, meta), keep)
+}
+
+// CreateAny is Create for a pointer whose type is only known at run time, such
+// as reflect.New(meta.Type).Interface() (tools that work with any model).
+func CreateAny(ctx context.Context, v any, keep ...string) error {
+	rv := reflect.ValueOf(v)
+	if rv.Kind() != reflect.Pointer || rv.IsNil() {
+		return fmt.Errorf("model: expected a pointer to a struct, got %T", v)
+	}
+	meta, err := MetaOf(v)
+	if err != nil {
+		return err
+	}
+	return create(ctx, v, rv.Elem(), meta, dbFor(ctx, meta), keep)
+}
+
+func create(ctx context.Context, v any, rv reflect.Value, meta *Meta, d *db.DB, keep []string) error {
 	for _, f := range meta.Fields {
 		if !slices.Contains(keep, f.Column) {
 			if err := f.setDefault(rv); err != nil {
@@ -233,7 +250,7 @@ func Create[T any](ctx context.Context, v *T, keep ...string) error {
 	if meta.PK.UUID && pk.Kind() == reflect.String && pk.String() == "" {
 		pk.SetString(NewUUID())
 	}
-	if h, ok := any(v).(BeforeCreater); ok {
+	if h, ok := v.(BeforeCreater); ok {
 		if err := h.BeforeCreate(ctx); err != nil {
 			return err
 		}
@@ -268,7 +285,7 @@ func Create[T any](ctx context.Context, v *T, keep ...string) error {
 			pk.SetUint(uint64(id))
 		}
 	}
-	if h, ok := any(v).(AfterCreater); ok {
+	if h, ok := v.(AfterCreater); ok {
 		return h.AfterCreate(ctx)
 	}
 	return nil

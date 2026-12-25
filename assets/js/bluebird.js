@@ -26,6 +26,59 @@ function bbEscapeAttr(value) {
   return bbEscapeHtml(value).replace(/`/g, "&#96;");
 }
 
+/** Where a URL leads: "local" (this site), "external" (http/https) or "" (javascript:, data:… or invalid). */
+function bbUrlKind(url) {
+  try {
+    const u = new URL(String(url), location.href);
+    if (u.origin === location.origin && /^https?:$/.test(u.protocol)) return "local";
+    return /^https?:$/.test(u.protocol) ? "external" : "";
+  } catch {
+    return "";
+  }
+}
+
+/** Texts of the interface, by <html lang>. Change them with Object.assign(Bluebird.messages.es, {…}). */
+const BB_MESSAGES = {
+  es: {
+    confirm: "¿Estás seguro?", cancel: "Cancelar", accept: "Aceptar", copied: "Copiado", copyFailed: "No se pudo copiar",
+    previous: "Anterior", next: "Siguiente", close: "Cerrar", loadFailed: "No se pudieron cargar los datos.", check: "Revisá los campos marcados.",
+    failed: "La solicitud falló", timeout: "El servidor tardó demasiado en responder.", offline: "No hay conexión con el servidor.",
+    done: "Listo", error: "Error", mismatch: "Los valores no coinciden", empty: "Sin registros", search: "Buscar", searchHint: "Buscar…",
+    edit: "Editar", remove: "Eliminar", actions: "Acciones", removeTitle: "¿Eliminar el registro?", removeText: "Esta acción no se puede deshacer.", removed: "Eliminado",
+    palette: "Paleta de comandos", paletteHint: "Buscar páginas o comandos…", paletteKeys: "↑↓ navegar · ↵ abrir", home: "Inicio", noResults: "Sin resultados.", digit: "Dígito",
+  },
+  en: {
+    confirm: "Are you sure?", cancel: "Cancel", accept: "OK", copied: "Copied", copyFailed: "Could not copy",
+    previous: "Previous", next: "Next", close: "Close", loadFailed: "The data could not be loaded.", check: "Please check the highlighted fields.",
+    failed: "The request failed", timeout: "The server took too long to respond.", offline: "The server cannot be reached.",
+    done: "Done", error: "Error", mismatch: "The values do not match", empty: "No records", search: "Search", searchHint: "Search…",
+    edit: "Edit", remove: "Delete", actions: "Actions", removeTitle: "Delete this record?", removeText: "This action cannot be undone.", removed: "Deleted",
+    palette: "Command palette", paletteHint: "Search pages or commands…", paletteKeys: "↑↓ navigate · ↵ open", home: "Home", noResults: "No results found.", digit: "Digit",
+  },
+  pt: {
+    confirm: "Tem certeza?", cancel: "Cancelar", accept: "OK", copied: "Copiado", copyFailed: "Não foi possível copiar",
+    previous: "Anterior", next: "Próximo", close: "Fechar", loadFailed: "Não foi possível carregar os dados.", check: "Verifique os campos marcados.",
+    failed: "A solicitação falhou", timeout: "O servidor demorou demais para responder.", offline: "Sem conexão com o servidor.",
+    done: "Pronto", error: "Erro", mismatch: "Os valores não coincidem", empty: "Sem registros", search: "Buscar", searchHint: "Buscar…",
+    edit: "Editar", remove: "Excluir", actions: "Ações", removeTitle: "Excluir o registro?", removeText: "Esta ação não pode ser desfeita.", removed: "Excluído",
+    palette: "Paleta de comandos", paletteHint: "Buscar páginas ou comandos…", paletteKeys: "↑↓ navegar · ↵ abrir", home: "Início", noResults: "Sem resultados.", digit: "Dígito",
+  },
+  fr: {
+    confirm: "Êtes-vous sûr ?", cancel: "Annuler", accept: "OK", copied: "Copié", copyFailed: "Copie impossible",
+    previous: "Précédent", next: "Suivant", close: "Fermer", loadFailed: "Impossible de charger les données.", check: "Vérifiez les champs signalés.",
+    failed: "La requête a échoué", timeout: "Le serveur met trop de temps à répondre.", offline: "Serveur injoignable.",
+    done: "Terminé", error: "Erreur", mismatch: "Les valeurs ne correspondent pas", empty: "Aucun enregistrement", search: "Rechercher", searchHint: "Rechercher…",
+    edit: "Modifier", remove: "Supprimer", actions: "Actions", removeTitle: "Supprimer cet enregistrement ?", removeText: "Cette action est irréversible.", removed: "Supprimé",
+    palette: "Palette de commandes", paletteHint: "Rechercher des pages ou des commandes…", paletteKeys: "↑↓ naviguer · ↵ ouvrir", home: "Accueil", noResults: "Aucun résultat.", digit: "Chiffre",
+  },
+};
+
+function bbText(key) {
+  const lang = (document.documentElement.lang || "es").toLowerCase().split("-")[0];
+  const own = BB_MESSAGES[lang] || BB_MESSAGES.en;
+  return own[key] || BB_MESSAGES.en[key] || key;
+}
+
 /* ────────────────────────────────────────────────────────────────────────────
  * Router
  * ──────────────────────────────────────────────────────────────────────────── */
@@ -76,7 +129,10 @@ function bbEscapeAttr(value) {
 
   async function fetchPage(url, full) {
     const headers = full ? { "X-BB-Router": "1" } : routerHeaders();
+    if (bbUrlKind(url) !== "local") return { ok: false, url };
     const res = await fetch(url, { headers, credentials: "same-origin" });
+    // A redirect to another site must never put its HTML in this page.
+    if (res.url && bbUrlKind(res.url) !== "local") return { ok: false, url };
     const type = res.headers.get("content-type") || "";
     if (!type.includes("text/html")) return { ok: false, url };
     let finalUrl = url;
@@ -91,13 +147,32 @@ function bbEscapeAttr(value) {
       status: res.status,
       html: await res.text(),
       partial: res.headers.get("X-BB-Partial") === "1",
+      nonce: responseNonce(res),
       url: finalUrl,
       redirected: res.redirected,
     };
   }
 
+  // With a Content-Security-Policy each response has its own nonce, and the page
+  // keeps the one it was loaded with: scripts of a swapped page run with the
+  // latter, but only when they carry the nonce of their response.
+  const pageNonce = (document.currentScript && document.currentScript.nonce) || "";
+  let swapNonce = "";
+
+  function responseNonce(res) {
+    const m = /'nonce-([^']+)'/.exec(res.headers.get("content-security-policy") || "");
+    return m ? m[1] : "";
+  }
+
+  const pathOf = (url) => {
+    const u = new URL(url, location.href);
+    return u.pathname + u.search;
+  };
+  let shownPath = location.pathname + location.search;
+
   const Bluebird = {
-    version: "0.1.0",
+    version: "0.2.0",
+    messages: BB_MESSAGES,
 
     emit(event, data) {
       const callbacks = eventListeners.get(event);
@@ -206,6 +281,7 @@ function bbEscapeAttr(value) {
       try {
         const page = await fetchPage(url);
         if (!page.ok) return false;
+        swapNonce = page.nonce;
         let fragment = page.html;
         try {
           const parsed = new DOMParser().parseFromString(page.html, "text/html");
@@ -214,10 +290,13 @@ function bbEscapeAttr(value) {
         } catch {}
         const apply = async () => {
           Bluebird.unmountNonPersistent(targetEl);
+          if (options.pushUrl) {
+            history.pushState({ bb: true }, "", url);
+            shownPath = pathOf(url);
+          }
           targetEl.innerHTML = fragment;
           await executeScripts(targetEl);
           Bluebird.hydrate(targetEl);
-          if (options.pushUrl) history.pushState({ bb: true }, "", url);
           window.dispatchEvent(new CustomEvent("bb:partial-load", { detail: { url, target: targetEl } }));
         };
         if (options.transition && document.startViewTransition) await document.startViewTransition(apply).finished;
@@ -234,6 +313,12 @@ function bbEscapeAttr(value) {
      * and actions, so the navbar reflects login/logout and other changes.
      */
     async navigate(url, options = {}) {
+      const kind = bbUrlKind(url);
+      if (kind !== "local") {
+        if (kind === "external") location.href = url;
+        else console.error("[bluebird] navigation refused:", url); // javascript:, data:…
+        return;
+      }
       const token = ++navToken;
       document.documentElement.setAttribute("data-bb-loading", "");
       try {
@@ -249,9 +334,13 @@ function bbEscapeAttr(value) {
           return;
         }
         const nextDoc = new DOMParser().parseFromString(page.html, "text/html");
+        swapNonce = page.nonce || "";
         const run = () => swapDocument(nextDoc, page.url || url, page.partial, options);
         if (document.startViewTransition && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
-          await document.startViewTransition(run).finished.catch(() => {});
+          const transition = document.startViewTransition(run);
+          transition.ready.catch(() => {}); // skipped (hidden tab, another navigation)
+          await transition.updateCallbackDone; // an error of the swap is not hidden
+          await transition.finished.catch(() => {});
         } else {
           await run();
         }
@@ -278,6 +367,11 @@ function bbEscapeAttr(value) {
 
   async function swapDocument(nextDoc, url, partial, options) {
     window.dispatchEvent(new CustomEvent("bb:before-swap", { detail: { url } }));
+    // Before the swap: the scripts of the new page read location.
+    if (options.replace) history.replaceState({ bb: true }, "", url);
+    else history.pushState({ bb: true }, "", url);
+    shownPath = pathOf(url);
+    const notices = Array.from(document.body.querySelectorAll(":scope > .bb-toast-container, :scope > #bb-snackbar"));
     const persisted = new Map();
     document.querySelectorAll('[data-persist="true"]').forEach((el, i) => {
       persisted.set(el.getAttribute("data-island") || el.getAttribute("data-bb-client") || el.id || `persist-${i}`, el);
@@ -317,6 +411,7 @@ function bbEscapeAttr(value) {
       for (const attr of Array.from(document.body.attributes)) document.body.removeAttribute(attr.name);
       for (const attr of Array.from(nextDoc.body.attributes)) document.body.setAttribute(attr.name, attr.value);
       document.body.innerHTML = nextDoc.body.innerHTML;
+      notices.forEach((el) => document.body.appendChild(el)); // a toast survives the redirect that follows it
       for (const [key, el] of persisted.entries()) {
         const sel = `[data-persist="true"][data-island="${CSS.escape(key)}"], [data-persist="true"][data-bb-client="${CSS.escape(key)}"], [data-persist="true"]#${CSS.escape(key)}`;
         const placeholder = document.querySelector(sel);
@@ -326,20 +421,10 @@ function bbEscapeAttr(value) {
       Bluebird.hydrate();
     }
 
-    if (options.replace) history.replaceState({ bb: true }, "", url);
-    else history.pushState({ bb: true }, "", url);
-
-    let hash = "";
-    try {
-      hash = new URL(url, location.href).hash;
-    } catch {}
-    if (typeof options.restoreScroll === "number") {
-      window.scrollTo(0, options.restoreScroll);
-    } else if (hash && document.getElementById(decodeURIComponent(hash.slice(1)))) {
-      document.getElementById(decodeURIComponent(hash.slice(1))).scrollIntoView();
-    } else if (options.scroll !== false) {
-      window.scrollTo(0, 0);
-    }
+    const anchor = hashTarget(url);
+    if (typeof options.restoreScroll === "number") window.scrollTo(0, options.restoreScroll);
+    else if (anchor) anchor.scrollIntoView();
+    else if (options.scroll !== false) window.scrollTo(0, 0);
     const focusTarget = document.querySelector("[data-bb-outlet] [autofocus]");
     if (focusTarget) focusTarget.focus();
 
@@ -350,10 +435,24 @@ function bbEscapeAttr(value) {
     Bluebird.emit("page-load", detail);
   }
 
+  function hashTarget(url) {
+    try {
+      const id = decodeURIComponent(new URL(url, location.href).hash.slice(1));
+      return id ? document.getElementById(id) : null;
+    } catch {
+      return null; // invalid % sequence
+    }
+  }
+
   function cloneScript(old) {
     const s = document.createElement("script");
-    for (const attr of Array.from(old.attributes)) s.setAttribute(attr.name, attr.value);
+    for (const attr of Array.from(old.attributes)) if (attr.name !== "nonce") s.setAttribute(attr.name, attr.value);
+    const trusted = old.nonce && old.nonce === swapNonce;
+    if (pageNonce && trusted) s.nonce = pageNonce;
     s.textContent = old.textContent;
+    // 'strict-dynamic' trusts every script that this file inserts: without this
+    // check a script injected in the page would run, which the policy forbids.
+    s.blocked = Boolean(pageNonce && swapNonce && !trusted);
     return s;
   }
 
@@ -361,6 +460,10 @@ function bbEscapeAttr(value) {
   function runScript(script, insert) {
     const type = (script.getAttribute("type") || "").toLowerCase();
     const executable = !type || type === "module" || type.includes("javascript");
+    if (executable && script.blocked) {
+      console.error("[bluebird] script without nonce refused:", script.getAttribute("src") || script.textContent.slice(0, 60));
+      return Promise.resolve();
+    }
     if (!script.hasAttribute("src") || !executable) {
       insert(script);
       return Promise.resolve();
@@ -390,15 +493,16 @@ function bbEscapeAttr(value) {
     // Page assets (render.Style / Script / JSONLD / data-bb-head): identical
     // tags are kept (no re-download), the rest is swapped.
     const nextTags = Array.from(nextDoc.head.querySelectorAll("[data-bb-head]"));
-    const nextKeys = new Set(nextTags.map((el) => el.outerHTML));
+    const key = (el) => el.outerHTML.replace(/\snonce="[^"]*"/, ""); // it changes with every response
+    const nextKeys = new Set(nextTags.map(key));
     const keep = new Set();
     document.head.querySelectorAll("[data-bb-head]").forEach((el) => {
-      if (nextKeys.has(el.outerHTML)) keep.add(el.outerHTML);
+      if (nextKeys.has(key(el))) keep.add(key(el));
       else el.remove();
     });
     const pending = [];
     nextTags.forEach((el) => {
-      if (keep.has(el.outerHTML)) return;
+      if (keep.has(key(el))) return;
       if (el.tagName === "SCRIPT") pending.push(el);
       else document.head.appendChild(document.importNode(el, true));
     });
@@ -486,7 +590,7 @@ function bbEscapeAttr(value) {
             .then(async (r) => {
               // Never cache redirects (auth → /login) or errors.
               if (!r.ok || r.redirected || !(r.headers.get("content-type") || "").includes("text/html")) return;
-              setPrefetched(key, { ok: true, html: await r.text(), partial: r.headers.get("X-BB-Partial") === "1", url: key, layout });
+              setPrefetched(key, { ok: true, html: await r.text(), partial: r.headers.get("X-BB-Partial") === "1", nonce: responseNonce(r), url: key, layout });
             })
             .catch(() => {})
             .finally(() => prefetchInFlight.delete(key));
@@ -498,9 +602,29 @@ function bbEscapeAttr(value) {
     if ("scrollRestoration" in history) history.scrollRestoration = "manual";
     window.addEventListener("popstate", (e) => {
       const y = e.state && typeof e.state.bbScroll === "number" ? e.state.bbScroll : 0;
+      if (location.pathname + location.search === shownPath) {
+        // Only the #anchor changed: the page is already here.
+        const anchor = !e.state && hashTarget(location.href);
+        if (anchor) anchor.scrollIntoView();
+        else window.scrollTo(0, y);
+        return;
+      }
       Bluebird.navigate(location.pathname + location.search + location.hash, { replace: true, restoreScroll: y });
     });
     window.addEventListener("beforeunload", saveScroll);
+    // Back and forward change the URL before popstate: the position is saved
+    // while scrolling, not when leaving.
+    let scrollTimer = null;
+    window.addEventListener(
+      "scroll",
+      () => {
+        clearTimeout(scrollTimer);
+        scrollTimer = setTimeout(() => {
+          if (!document.documentElement.hasAttribute("data-bb-loading") && location.pathname + location.search === shownPath) saveScroll();
+        }, 200);
+      },
+      { passive: true }
+    );
   }
 
   const $ = (sel, ctx = document) => ctx.querySelector(sel);
@@ -593,7 +717,7 @@ function bb(component, options) {
     const title = options.title ? `<div class="font-bold text-sm leading-tight">${bbEscapeHtml(options.title)}</div>` : "";
     const desc = options.description ? `<div class="text-xs opacity-90 mt-0.5">${bbEscapeHtml(options.description)}</div>` : "";
     el.innerHTML = `<div class="flex items-start gap-2.5"><div class="text-base leading-none mt-0.5">${icon}</div><div class="flex-1">${title}${desc}</div></div>
-      <button type="button" class="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 text-base leading-none p-1 cursor-pointer" aria-label="Close">&times;</button>`;
+      <button type="button" class="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 text-base leading-none p-1 cursor-pointer" aria-label="${bbEscapeAttr(bbText("close"))}">&times;</button>`;
     el.querySelector("button").addEventListener("click", () => bbDismissToast(el));
     container.appendChild(el);
     const duration = options.duration !== undefined ? options.duration : 4000;
@@ -725,11 +849,11 @@ function bbConfirm(opts) {
     const dialog = document.createElement("dialog");
     dialog.className = "m-auto w-[min(92vw,26rem)] rounded-2xl border border-slate-200 bg-white p-6 text-slate-900 shadow-2xl backdrop:bg-slate-950/50 backdrop:backdrop-blur-sm dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100";
     const okClass = opts.danger ? "bg-red-600 hover:bg-red-700" : "bg-blue-600 hover:bg-blue-700";
-    dialog.innerHTML = `<h2 class="text-lg font-semibold">${bbEscapeHtml(opts.title || "¿Estás seguro?")}</h2>
+    dialog.innerHTML = `<h2 class="text-lg font-semibold">${bbEscapeHtml(opts.title || bbText("confirm"))}</h2>
       ${opts.description ? `<p class="mt-2 text-sm text-slate-500 dark:text-slate-400">${bbEscapeHtml(opts.description)}</p>` : ""}
       <div class="mt-6 flex justify-end gap-2">
-        <button type="button" data-v="0" class="rounded-xl border border-slate-300 px-4 py-2 text-sm font-semibold hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800">${bbEscapeHtml(opts.cancelText || "Cancelar")}</button>
-        <button type="button" data-v="1" class="rounded-xl px-4 py-2 text-sm font-semibold text-white ${okClass}">${bbEscapeHtml(opts.confirmText || "Aceptar")}</button>
+        <button type="button" data-v="0" class="rounded-xl border border-slate-300 px-4 py-2 text-sm font-semibold hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800">${bbEscapeHtml(opts.cancelText || bbText("cancel"))}</button>
+        <button type="button" data-v="1" class="rounded-xl px-4 py-2 text-sm font-semibold text-white ${okClass}">${bbEscapeHtml(opts.confirmText || bbText("accept"))}</button>
       </div>`;
     let done = false;
     const finish = (v) => {
@@ -748,6 +872,7 @@ function bbConfirm(opts) {
       e.preventDefault();
       finish(false);
     });
+    dialog.addEventListener("close", () => finish(false)); // closed by other means
     document.body.appendChild(dialog);
     dialog.showModal();
     dialog.querySelector('button[data-v="1"]').focus();
@@ -755,18 +880,17 @@ function bbConfirm(opts) {
 }
 
 function bbCreateCommandPalette() {
-  const isEn = (document.documentElement.lang || "").toLowerCase().startsWith("en");
   const backdrop = document.createElement("div");
   backdrop.className = "bb-command-backdrop hidden fixed inset-0 z-[9998] bg-black/50 backdrop-blur-sm flex items-start justify-center pt-[12vh] p-4";
-  backdrop.innerHTML = `<div class="bg-popover text-popover-foreground border border-border rounded-xl shadow-2xl max-w-xl w-full overflow-hidden" role="dialog" aria-modal="true" aria-label="${isEn ? "Command palette" : "Paleta de comandos"}">
+  backdrop.innerHTML = `<div class="bg-popover text-popover-foreground border border-border rounded-xl shadow-2xl max-w-xl w-full overflow-hidden" role="dialog" aria-modal="true" aria-label="${bbEscapeAttr(bbText("palette"))}">
       <div class="flex items-center gap-3 px-4 py-3 border-b border-border">
         <svg class="h-4 w-4 text-muted-foreground shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-        <input type="text" class="command-input flex-1 bg-transparent text-sm text-foreground placeholder:text-muted-foreground focus:outline-none" placeholder="${isEn ? "Search pages or commands…" : "Buscar páginas o comandos…"}" aria-label="${isEn ? "Search" : "Buscar"}" />
+        <input type="text" class="command-input flex-1 bg-transparent text-sm text-foreground placeholder:text-muted-foreground focus:outline-none" placeholder="${bbEscapeAttr(bbText("paletteHint"))}" aria-label="${bbEscapeAttr(bbText("search"))}" />
         <kbd class="px-1.5 py-0.5 text-[10px] font-mono font-medium rounded border border-border bg-muted text-muted-foreground">ESC</kbd>
       </div>
       <div class="command-list max-h-80 overflow-y-auto p-1.5 space-y-0.5"></div>
       <div class="flex items-center justify-between border-t border-border bg-muted/40 px-3.5 py-2 text-[11px] text-muted-foreground">
-        <span class="command-hint">${isEn ? "↑↓ navigate · ↵ open" : "↑↓ navegar · ↵ abrir"}</span>
+        <span class="command-hint">${bbEscapeHtml(bbText("paletteKeys"))}</span>
         <span>Ctrl+K / ⌘K</span>
       </div>
     </div>`;
@@ -833,20 +957,19 @@ function bbCreateCommandPalette() {
 
 /** Items: Bluebird.commands = [{label, href, shortcut, action}] plus every a[data-command] of the page. */
 function bbFillCommands(backdrop) {
-  const isEn = (document.documentElement.lang || "").toLowerCase().startsWith("en");
   const dialog = backdrop.querySelector("[role=dialog]");
-  if (dialog) dialog.setAttribute("aria-label", isEn ? "Command palette" : "Paleta de comandos");
+  if (dialog) dialog.setAttribute("aria-label", bbText("palette"));
   const input = backdrop.querySelector(".command-input");
   if (input) {
-    input.placeholder = isEn ? "Search pages or commands…" : "Buscar páginas o comandos…";
-    input.setAttribute("aria-label", isEn ? "Search" : "Buscar");
+    input.placeholder = bbText("paletteHint");
+    input.setAttribute("aria-label", bbText("search"));
   }
   const hint = backdrop.querySelector(".command-hint");
-  if (hint) hint.textContent = isEn ? "↑↓ navigate · ↵ open" : "↑↓ navegar · ↵ abrir";
+  if (hint) hint.textContent = bbText("paletteKeys");
   const list = backdrop.querySelector(".command-list");
   const items = (window.Bluebird.commands || []).slice();
   document.querySelectorAll("a[data-command]").forEach((a) => items.push({ label: a.getAttribute("data-command") || a.textContent.trim(), href: a.getAttribute("href") }));
-  if (!items.length) items.push({ label: isEn ? "Home" : "Inicio", href: "/" });
+  if (!items.length) items.push({ label: bbText("home"), href: "/" });
   const seen = new Set();
   const filtered = items.filter((i) => {
     const key = i.href || i.label;
@@ -862,7 +985,7 @@ function bbFillCommands(backdrop) {
           `<div class="command-item flex items-center justify-between px-3 py-2 rounded-lg text-sm font-medium text-foreground hover:bg-accent hover:text-accent-foreground cursor-pointer transition-colors ${idx === 0 ? "bg-accent text-accent-foreground" : ""}" data-idx="${idx}" data-active="${idx === 0 ? "1" : "0"}" data-href="${bbEscapeAttr(i.href || "")}"><span>${bbEscapeHtml(i.label)}</span><kbd class="text-[11px] font-mono text-muted-foreground">${bbEscapeHtml(i.shortcut || "↵")}</kbd></div>`
       )
       .join("") +
-    `<div class="command-empty hidden px-3 py-6 text-center text-sm text-muted-foreground">${isEn ? "No results found." : "Sin resultados."}</div>`;
+    `<div class="command-empty hidden px-3 py-6 text-center text-sm text-muted-foreground">${bbEscapeHtml(bbText("noResults"))}</div>`;
 }
 
 /* Drawer ───────────────────────────────────────────────────────────────────
@@ -972,6 +1095,7 @@ function bbDrawer(el, action = "toggle", options = {}) {
  *   data-confirm="¿Seguro?"         confirm before links / buttons / forms
  *   data-modal-target="#dialog"     open a <dialog>; data-close-modal closes it
  *   data-toggle="theme"             dark / light theme
+ *   data-toggle="command"           command palette (Ctrl+K)
  */
 function bbTargets(value, fallback) {
   if (typeof value === "string" && value.trim()) return Array.from(document.querySelectorAll(value));
@@ -1092,7 +1216,7 @@ if (typeof window !== "undefined" && !window.__BB_UTILS_BOUND__) {
       }
       e.preventDefault();
       e.stopImmediatePropagation();
-      bbConfirm({ title: el.getAttribute("data-confirm") || "¿Estás seguro?", danger: el.hasAttribute("data-danger"), confirmText: el.getAttribute("data-confirm-text") || undefined }).then((ok) => {
+      bbConfirm({ title: el.getAttribute("data-confirm") || bbText("confirm"), danger: el.hasAttribute("data-danger"), confirmText: el.getAttribute("data-confirm-text") || undefined }).then((ok) => {
         if (!ok) return;
         el._bbConfirmed = true;
         el.click();
@@ -1207,13 +1331,16 @@ if (typeof window !== "undefined" && !window.__BB_UTILS_BOUND__) {
       const attr = copy.getAttribute("data-copy");
       let text = attr;
       if (attr && (attr.startsWith("#") || attr.startsWith("."))) {
-        const el = document.querySelector(attr);
+        let el = null;
+        try {
+          el = document.querySelector(attr);
+        } catch {} // a text such as "#1: done", not a selector
         if (el) text = el.value !== undefined ? el.value : el.innerText || el.textContent;
       }
       if (text) {
         bbCopyText(text.trim()).then((ok) => {
           if (copy.hasAttribute("data-copy-silent")) return;
-          bb("snackbar", { message: ok ? copy.getAttribute("data-copy-message") || "Copiado" : "No se pudo copiar", type: ok ? "success" : "error", duration: 2000 });
+          bb("snackbar", { message: ok ? copy.getAttribute("data-copy-message") || bbText("copied") : bbText("copyFailed"), type: ok ? "success" : "error", duration: 2000 });
         });
       }
       return;
@@ -1235,6 +1362,18 @@ if (typeof window !== "undefined" && !window.__BB_UTILS_BOUND__) {
     }
     if (t.tagName === "DIALOG" && t.hasAttribute("data-bb-modal")) t.close(); // click on the backdrop
 
+    // Buttons with an inline onclick already did it, unless a strict
+    // Content-Security-Policy blocked it (then onclick is null).
+    const back = t.closest("[data-back], [data-reload-page]");
+    if (back && !back.onclick) {
+      back.hasAttribute("data-back") ? history.back() : location.reload();
+      return;
+    }
+    if (t.closest('[data-toggle="command"]')) {
+      e.preventDefault();
+      bb("command", { action: "toggle" });
+      return;
+    }
     const theme = t.closest('[data-toggle="theme"]');
     if (theme) {
       e.preventDefault();
@@ -1278,7 +1417,7 @@ if (typeof window !== "undefined" && !window.__BB_UTILS_BOUND__) {
 
   document.addEventListener("submit", (e) => {
     const form = e.target;
-    if (!form.hasAttribute || !form.hasAttribute("data-navigate") || form.hasAttribute("data-bb-form")) return;
+    if (e.defaultPrevented || !form.hasAttribute || !form.hasAttribute("data-navigate") || form.hasAttribute("data-bb-form")) return;
     e.preventDefault();
     const params = new URLSearchParams();
     for (const [k, v] of new FormData(form).entries()) if (v !== "" && typeof v === "string") params.append(k, v);
@@ -1332,7 +1471,7 @@ function bbPrepareCarousel(el) {
   });
   const arrow = "absolute top-1/2 -translate-y-1/2 z-10 w-10 h-10 rounded-full bg-white/80 dark:bg-slate-900/80 shadow-md backdrop-blur flex items-center justify-center text-xl font-bold cursor-pointer hover:bg-white dark:hover:bg-slate-800 disabled:opacity-40 transition";
   if (String(bbCarouselOption(el, {}, "arrows", "true")) !== "false" && !el.querySelector(".carousel-prev")) {
-    el.insertAdjacentHTML("beforeend", `<button type="button" class="carousel-prev ${arrow} left-3" aria-label="Anterior">&lsaquo;</button><button type="button" class="carousel-next ${arrow} right-3" aria-label="Siguiente">&rsaquo;</button>`);
+    el.insertAdjacentHTML("beforeend", `<button type="button" class="carousel-prev ${arrow} left-3" aria-label="${bbEscapeAttr(bbText("previous"))}">&lsaquo;</button><button type="button" class="carousel-next ${arrow} right-3" aria-label="${bbEscapeAttr(bbText("next"))}">&rsaquo;</button>`);
   }
   if (String(bbCarouselOption(el, {}, "indicators", "true")) !== "false" && !el.querySelector(".carousel-indicators")) {
     el.insertAdjacentHTML("beforeend", '<div class="carousel-indicators absolute bottom-3 inset-x-0 z-10 flex justify-center gap-2"></div>');
@@ -1488,7 +1627,7 @@ function bbInitDataTable(el) {
       })
       .catch((err) => {
         el._bbDatatable = null;
-        el.innerHTML = '<p class="p-6 text-center text-sm text-red-500">No se pudieron cargar los datos.</p>';
+        el.innerHTML = `<p class="p-6 text-center text-sm text-red-500">${bbEscapeHtml(bbText("loadFailed"))}</p>`;
         console.error("[bluebird] datatable", err);
       });
     return null;
@@ -1513,13 +1652,15 @@ function bbInitOTP(wrap) {
     const inp = document.createElement("input");
     inp.type = "text";
     inp.inputMode = "numeric";
-    inp.maxLength = 1;
+    inp.maxLength = i === 0 ? len : 1; // the phone fills the whole code in the first box
+    inp.setAttribute("aria-label", `${bbText("digit")} ${i + 1} / ${len}`);
     inp.autocomplete = i === 0 ? "one-time-code" : "off";
     inp.className = "h-12 w-11 rounded-xl border border-slate-300 bg-white text-center font-mono text-xl font-bold text-slate-900 shadow-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500/20 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100";
     if (hidden.value && hidden.value[i]) inp.value = hidden.value[i];
     inp.addEventListener("input", () => {
       const digits = inp.value.replace(/\D/g, "");
       if (digits.length > 1) {
+        inp.value = "";
         digits.split("").slice(0, len - i).forEach((d, k) => { if (boxes[i + k]) boxes[i + k].value = d; });
         const next = Math.min(len - 1, i + digits.length);
         boxes[next] && boxes[next].focus();
@@ -1635,7 +1776,7 @@ function bbFormBody(form, submitter) {
   if (submitter && submitter.name) fd.append(submitter.name, submitter.value);
   const hasFile = Array.from(form.querySelectorAll('input[type="file"]')).some((i) => i.files && i.files.length);
   if (hasFile || (form.getAttribute("enctype") || "").includes("multipart")) return { form: fd };
-  const data = {};
+  const data = Object.create(null); // a field may be called "constructor"
   for (const [k, v] of fd.entries()) {
     if (k === "_csrf") continue;
     if (k in data) data[k] = [].concat(data[k], v);
@@ -1659,7 +1800,7 @@ function bbResult(res, error) {
   }
   let message = "";
   if (data && typeof data === "object") message = data.message || data.msg || data.detail || (typeof data.error === "string" ? data.error : "") || "";
-  if (!message && error) message = error.status === 422 ? "Revisá los campos marcados." : error.message || "La solicitud falló";
+  if (!message && error) message = error.status === 422 ? bbText("check") : error.message || bbText("failed");
   let errors = [];
   if (data && typeof data === "object") {
     if (Array.isArray(data.errors)) errors = data.errors;
@@ -1729,7 +1870,7 @@ function bbFeedback(el, result) {
   if (bbIsOn(el, "data-toast")) {
     const okTitle = bbAttr(el, "data-toast");
     const errTitle = bbAttr(el, "data-toast-error");
-    const title = result.ok ? (typeof okTitle === "string" ? okTitle : "Listo") : typeof errTitle === "string" ? errTitle : "Error";
+    const title = result.ok ? (typeof okTitle === "string" ? okTitle : bbText("done")) : typeof errTitle === "string" ? errTitle : bbText("error");
     bb("toast", { title, description: result.message, type });
   }
   bbShowMessage(el, result);
@@ -1756,6 +1897,8 @@ function bbSwap(el, result) {
     const root = mode === "outer" ? document : target;
     bbInitComponents(root);
     bbInitUtilities(root);
+    bbInitSSE(root);
+    Bluebird.hydrate(root);
   }
 }
 
@@ -1783,7 +1926,7 @@ function bbRefresh(selector) {
 async function bbRequest(el, { url, method, json, form, submitter }) {
   const buttons =
     el.tagName === "FORM"
-      ? Array.from(el.querySelectorAll('button[type="submit"], button:not([type]), input[type="submit"]')).concat(el.id ? Array.from(document.querySelectorAll(`[form="${CSS.escape(el.id)}"]`)) : [])
+      ? Array.from(el.querySelectorAll('button[type="submit"], button:not([type]), input[type="submit"]')).concat(el.getAttribute("id") ? Array.from(document.querySelectorAll(`button[form="${CSS.escape(el.getAttribute("id"))}"], input[type="submit"][form="${CSS.escape(el.getAttribute("id"))}"]`)) : [])
       : [el];
   const busy = submitter || (el.tagName === "FORM" ? buttons[0] : el);
   const release = bbSetBusy(buttons, busy);
@@ -1798,8 +1941,10 @@ async function bbRequest(el, { url, method, json, form, submitter }) {
     const res = await Http(url, method, json || false, form || false, { "X-BB-Action": "1" }, { signal: controller.signal });
     result = bbResult(res, null);
   } catch (error) {
-    if (error && error.name === "AbortError") error.message = "El servidor tardó demasiado en responder.";
-    result = bbResult(null, error);
+    let failure = error;
+    if (error && error.name === "AbortError") failure = new Error(bbText("timeout")); // its message is read-only
+    else if (error instanceof TypeError) failure = new Error(bbText("offline")); // fetch: network error
+    result = bbResult(null, failure);
   } finally {
     clearTimeout(timer);
     release();
@@ -1842,7 +1987,7 @@ async function bbRequest(el, { url, method, json, form, submitter }) {
   const attrRedirect = bbAttr(el, "data-redirect");
   const redirect = (typeof attrRedirect === "string" && attrRedirect) || (result.data && typeof result.data === "object" && (result.data.redirect || result.data.redirect_url));
   if (redirect) {
-    const go = () => (bbIsOn(el, "data-no-router") ? (location.href = redirect) : (Bluebird.clearPrefetch(), Bluebird.navigate(redirect, { full: true })));
+    const go = () => (bbIsOn(el, "data-no-router") && bbUrlKind(redirect) ? (location.href = redirect) : (Bluebird.clearPrefetch(), Bluebird.navigate(redirect, { full: true })));
     const delay = Number(bbAttr(el, "data-redirect-delay", result.message && (bbIsOn(el, "data-toast") || bbIsOn(el, "data-snackbar")) ? 500 : 0)) || 0;
     delay ? setTimeout(go, delay) : go();
   } else if (bbIsOn(el, "data-reload")) {
@@ -1855,7 +2000,7 @@ function bbSubmitForm(form, submitter) {
   if (form.getAttribute("aria-busy") === "true") return null;
   form.querySelectorAll("[data-match]").forEach((input) => {
     const other = form.querySelector(`[name="${CSS.escape(input.getAttribute("data-match"))}"]`);
-    input.setCustomValidity(other && other.value !== input.value ? input.getAttribute("data-match-message") || "Los valores no coinciden" : "");
+    input.setCustomValidity(other && other.value !== input.value ? input.getAttribute("data-match-message") || bbText("mismatch") : "");
   });
   if (!bbIsOn(form, "data-novalidate") && !form.noValidate && !form.checkValidity()) {
     form.reportValidity();
@@ -1905,12 +2050,32 @@ const BB_FORM_SELECTOR = "form[data-bb-form], form[data-snackbar], form[data-toa
 
 if (typeof window !== "undefined" && !window.__BB_ACTIONS_BOUND__) {
   window.__BB_ACTIONS_BOUND__ = true;
+  // Capture phase: data-confirm stops any form (native, data-navigate or
+  // data-bb-form) and submits it again once accepted.
+  document.addEventListener(
+    "submit",
+    async (e) => {
+      const form = e.target;
+      if (!form.hasAttribute || !form.hasAttribute("data-confirm")) return;
+      if (form._bbConfirmed) {
+        form._bbConfirmed = false;
+        return;
+      }
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      const submitter = e.submitter || null;
+      if (!(await bbConfirm({ title: form.getAttribute("data-confirm") || bbText("confirm"), danger: form.hasAttribute("data-danger"), confirmText: form.getAttribute("data-confirm-text") || undefined }))) return;
+      form._bbConfirmed = true;
+      submitter && submitter.isConnected && !submitter.disabled ? HTMLFormElement.prototype.requestSubmit.call(form, submitter) : HTMLFormElement.prototype.requestSubmit.call(form);
+      form._bbConfirmed = false; // the browser found an invalid field
+    },
+    true
+  );
   document.addEventListener("submit", async (e) => {
+    if (e.defaultPrevented) return;
     const form = e.target.closest ? e.target.closest(BB_FORM_SELECTOR) : null;
     if (!form || form.hasAttribute("data-native")) return;
     e.preventDefault();
-    const msg = bbAttr(form, "data-confirm");
-    if (typeof msg === "string" && !(await bbConfirm({ title: msg, danger: form.hasAttribute("data-danger") }))) return;
     bbSubmitForm(form, e.submitter || null);
   });
   document.addEventListener("click", (e) => {
@@ -1995,6 +2160,7 @@ function bbInitSSE(root = document) {
     const stream = new BBSSE(el.getAttribute("data-sse"), { persist: el.hasAttribute("data-sse-persist") });
     el._bbSSE = stream;
     stream.on(el.getAttribute("data-sse-event") || "message", (data) => {
+      if (!el.isConnected && !el.hasAttribute("data-sse-persist")) return stream.close(); // replaced by a partial
       const mode = el.getAttribute("data-sse-swap");
       const html = data && typeof data === "object" && typeof data.html === "string" ? data.html : null;
       const text = typeof data === "string" ? data : data && typeof data === "object" ? data.message || data.text || "" : String(data);
@@ -2073,6 +2239,7 @@ class BBSocket {
       this._emit("open", { reconnected });
     };
     this.ws.onmessage = (e) => {
+      this._alive = true;
       let msg;
       try {
         msg = JSON.parse(e.data);
@@ -2107,7 +2274,22 @@ class BBSocket {
   _heartbeat() {
     clearInterval(this._timers.heartbeat);
     if (!this.options.heartbeat) return;
-    this._timers.heartbeat = setInterval(() => this._raw({ type: "ping" }), this.options.heartbeat);
+    this._alive = true;
+    this._timers.heartbeat = setInterval(() => {
+      if (!this._alive) {
+        // No answer since the last ping: the network went away without closing.
+        const dead = this.ws;
+        dead.onclose = dead.onmessage = null;
+        dead.close();
+        clearInterval(this._timers.heartbeat);
+        this.ws = null;
+        this._emit("close", { code: 1006, reason: "heartbeat timeout" });
+        this._scheduleReconnect();
+        return;
+      }
+      this._alive = false;
+      this._raw({ type: "ping" });
+    }, this.options.heartbeat);
   }
   _raw(obj) {
     const payload = JSON.stringify(obj);
@@ -2174,7 +2356,7 @@ class BBDataTable {
   constructor(container, options = {}) {
     this.container = typeof container === "string" ? document.querySelector(container.startsWith("#") ? container : "#" + container) : container;
     if (!this.container) return;
-    this.options = Object.assign({ data: [], columns: [], rowsPerPage: 10, search: true, pagination: true, summaryFields: null, idKey: "id", edit: null, delete: null, editUrl: null, deleteUrl: null, breakpoint: 768, sortable: true, emptyText: "Sin registros" }, options);
+    this.options = Object.assign({ data: [], columns: [], rowsPerPage: 10, search: true, pagination: true, summaryFields: null, idKey: "id", edit: null, delete: null, editUrl: null, deleteUrl: null, breakpoint: 768, sortable: true, emptyText: bbText("empty") }, options);
     if (!this.options.columns.length && this.options.data.length) this.options.columns = Object.keys(this.options.data[0]).map((k) => ({ key: k, title: k }));
     if (!this.options.summaryFields) this.options.summaryFields = [this.options.columns[0] ? this.options.columns[0].key : this.options.idKey];
     this.currentPage = 1;
@@ -2204,7 +2386,7 @@ class BBDataTable {
   }
   renderContainer() {
     this.container.innerHTML = `<section class="w-full flex flex-col gap-4">
-      ${this.options.search ? `<div class="flex items-center justify-between gap-3"><input type="search" class="bb-dt-search w-full sm:w-72 px-4 py-2.5 text-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500" placeholder="Buscar…" aria-label="Buscar" /><span class="bb-dt-count text-xs text-slate-500"></span></div>` : ""}
+      ${this.options.search ? `<div class="flex items-center justify-between gap-3"><input type="search" class="bb-dt-search w-full sm:w-72 px-4 py-2.5 text-sm bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-500" placeholder="${bbEscapeAttr(bbText("searchHint"))}" aria-label="${bbEscapeAttr(bbText("search"))}" /><span class="bb-dt-count text-xs text-slate-500"></span></div>` : ""}
       <div class="overflow-x-auto rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm">
         <table class="bb-dt-table hidden w-full text-sm text-left border-collapse"></table>
         <div class="bb-dt-mobile p-3"></div>
@@ -2223,7 +2405,7 @@ class BBDataTable {
       });
     }
   }
-  applyFilter() {
+  applyFilter(keepPage = false) {
     const term = this.term;
     let rows = this.options.data.filter((item) => !term || this.options.columns.some((c) => String(item[c.key] ?? "").toLowerCase().includes(term)));
     if (this.sort) {
@@ -2236,7 +2418,8 @@ class BBDataTable {
       });
     }
     this.filteredData = rows;
-    this.currentPage = 1;
+    const pages = Math.max(1, Math.ceil(rows.length / this.options.rowsPerPage));
+    this.currentPage = keepPage ? Math.min(this.currentPage, pages) : 1;
     this.updateTable();
   }
   pageItems() {
@@ -2271,8 +2454,8 @@ class BBDataTable {
     const id = bbEscapeAttr(item[this.options.idKey]);
     let html = "";
     const pad = compact ? "px-3 py-1.5" : "px-3 py-1.5";
-    if (this.options.edit || this.options.editUrl) html += `<button type="button" class="bb-dt-edit ${pad} text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer" data-id="${id}">Editar</button>`;
-    if (this.options.delete || this.options.deleteUrl) html += `<button type="button" class="bb-dt-delete ${pad} text-xs font-semibold rounded-lg bg-red-500/10 text-red-600 dark:text-red-400 hover:bg-red-500 hover:text-white cursor-pointer" data-id="${id}">Eliminar</button>`;
+    if (this.options.edit || this.options.editUrl) html += `<button type="button" class="bb-dt-edit ${pad} text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer" data-id="${id}">${bbEscapeHtml(bbText("edit"))}</button>`;
+    if (this.options.delete || this.options.deleteUrl) html += `<button type="button" class="bb-dt-delete ${pad} text-xs font-semibold rounded-lg bg-red-500/10 text-red-600 dark:text-red-400 hover:bg-red-500 hover:text-white cursor-pointer" data-id="${id}">${bbEscapeHtml(bbText("remove"))}</button>`;
     return html;
   }
   updateTable() {
@@ -2300,7 +2483,7 @@ class BBDataTable {
         return `<th class="px-4 py-3.5 font-bold ${sortable ? "cursor-pointer select-none hover:text-slate-800 dark:hover:text-slate-200" : ""}" ${sortable ? `data-sort="${bbEscapeAttr(c.key)}"` : ""}>${bbEscapeHtml(c.title || c.key)}${arrow}</th>`;
       })
       .join("");
-    const actionsHead = this.hasActions ? '<th class="px-4 py-3.5 font-bold text-right">Acciones</th>' : "";
+    const actionsHead = this.hasActions ? `<th class="px-4 py-3.5 font-bold text-right">${bbEscapeHtml(bbText("actions"))}</th>` : "";
     const body = this.pageItems()
       .map((item) => {
         const cells = this.options.columns.map((c) => `<td class="px-4 py-3.5 text-slate-700 dark:text-slate-300 align-middle">${this.cell(item[c.key], c, item)}</td>`).join("");
@@ -2355,17 +2538,17 @@ class BBDataTable {
         const item = this.findItem(id);
         if (typeof this.options.delete === "function") return this.options.delete(e, item);
         if (!this.options.deleteUrl) return;
-        if (!(await bbConfirm({ title: "¿Eliminar el registro?", description: "Esta acción no se puede deshacer.", confirmText: "Eliminar", danger: true }))) return;
+        if (!(await bbConfirm({ title: bbText("removeTitle"), description: bbText("removeText"), confirmText: bbText("remove"), danger: true }))) return;
         try {
           const res = await Http(this.options.deleteUrl.replace("{id}", encodeURIComponent(id)), "DELETE");
           this.options.data = this.options.data.filter((d) => String(d[this.options.idKey]) !== String(id));
-          this.applyFilter();
-          const title = "Eliminado";
+          this.applyFilter(true);
+          const title = bbText("removed");
           const msg = (res && res.message) ? String(res.message).trim() : "";
           const description = msg && msg.toLowerCase() !== title.toLowerCase() ? msg : "";
           bb("toast", { title, description, type: "success" });
         } catch (err) {
-          bb("toast", { title: "Error", description: err.message, type: "error" });
+          bb("toast", { title: bbText("error"), description: err.message, type: "error" });
         }
       })
     );
@@ -2383,14 +2566,14 @@ class BBDataTable {
     const p = this.currentPage;
     const nums = [];
     for (let i = 1; i <= pages; i++) if (i === 1 || i === pages || Math.abs(i - p) <= 1) nums.push(i);
-    let html = `<button class="${base}" ${p === 1 ? "disabled" : ""} data-page="${p - 1}" aria-label="Anterior">«</button>`;
+    let html = `<button class="${base}" ${p === 1 ? "disabled" : ""} data-page="${p - 1}" aria-label="${bbEscapeAttr(bbText("previous"))}">«</button>`;
     let last = 0;
     for (const n of nums) {
       if (n - last > 1) html += '<span class="px-1 text-slate-400">…</span>';
       html += `<button class="${n === p ? active : base}" data-page="${n}">${n}</button>`;
       last = n;
     }
-    html += `<button class="${base}" ${p === pages ? "disabled" : ""} data-page="${p + 1}" aria-label="Siguiente">»</button>`;
+    html += `<button class="${base}" ${p === pages ? "disabled" : ""} data-page="${p + 1}" aria-label="${bbEscapeAttr(bbText("next"))}">»</button>`;
     nav.innerHTML = html;
     nav.querySelectorAll("button[data-page]").forEach((b) =>
       b.addEventListener("click", () => {
@@ -2404,7 +2587,7 @@ class BBDataTable {
   }
   updateData(rows) {
     this.options.data = rows;
-    this.applyFilter();
+    this.applyFilter(true);
   }
 }
 
@@ -2417,7 +2600,8 @@ async function Http(url = "/", method = "GET", body = false, bodyForm = false, h
   const meta = document.querySelector('meta[name="csrf-token"]') || document.querySelector('input[name="_csrf"]');
   const csrf = meta ? meta.getAttribute("content") || meta.value : null;
   const h = Object.assign({ Accept: "application/json", "X-Requested-With": "XMLHttpRequest" }, headers);
-  if (csrf) h["X-CSRF-Token"] = csrf;
+  // The token is only for this site: other origins must not receive it.
+  if (csrf && bbUrlKind(url) === "local") h["X-CSRF-Token"] = csrf;
   const m = String(method || "GET").toUpperCase();
   const options = { method: m, headers: h, credentials: "same-origin" };
   if (opts.signal) options.signal = opts.signal;

@@ -23,10 +23,10 @@ func (e *Engine) funcs() template.FuncMap {
 			return template.HTML(`<link rel="stylesheet" href="` + template.HTMLEscapeString(e.AssetURL(p)) + `">`)
 		},
 		"script": func(p string) template.HTML {
-			return template.HTML(`<script src="` + template.HTMLEscapeString(e.AssetURL(p)) + `" defer></script>`)
+			return template.HTML(`<script src="` + template.HTMLEscapeString(e.AssetURL(p)) + `"` + nonceMark + ` defer></script>`)
 		},
 		"bluebird": func() template.HTML {
-			return template.HTML(`<script src="` + FrameworkAsset("bluebird.js") + `"></script>`)
+			return template.HTML(`<script src="` + FrameworkAsset("bluebird.js") + `"` + nonceMark + `></script>`)
 		},
 		"tailwind": e.tailwind,
 		"json": func(v any) template.JS {
@@ -167,7 +167,7 @@ func (e *Engine) tailwind() template.HTML {
 	}
 	// Browser runtime (development / no build step). Class-based dark mode
 	// plus shadcn/ui semantic design tokens so play mode matches compiled CSS.
-	return template.HTML(`<script src="` + FrameworkAsset("tailwind.js") + `"></script>` +
+	return template.HTML(`<script src="` + FrameworkAsset("tailwind.js") + `"` + nonceMark + `></script>` +
 		`<style type="text/tailwindcss">` +
 		`@custom-variant dark (&:where(.dark, .dark *));` +
 		`:root{--background:#ffffff;--foreground:#09090b;--card:#ffffff;--card-foreground:#09090b;--popover:#ffffff;--popover-foreground:#09090b;--primary:#18181b;--primary-foreground:#fafafa;--secondary:#f4f4f5;--secondary-foreground:#18181b;--muted:#f4f4f5;--muted-foreground:#71717a;--accent:#f4f4f5;--accent-foreground:#18181b;--destructive:#dc2626;--destructive-foreground:#fafafa;--border:#e4e4e7;--input:#e4e4e7;--ring:#18181b;--radius:0.625rem}` +
