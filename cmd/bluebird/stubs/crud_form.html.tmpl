@@ -5,6 +5,8 @@
     [[- range .Fields]]
     [[- if .IsBool]]
     <x-switch name="[[.JSONName]]" label="[[.Label]]" :checked="[[if .Nullable]]deref [[end]].item.[[.Name]]" />
+    [[- else if .IsRef]]
+    <x-select name="[[.JSONName]]" label="[[.Label]]" :options=".options.[[.JSONName]]" :value="[[if .Nullable]]deref [[end]].item.[[.Name]]" placeholder="Elegí una opción" :error='.Err "[[.JSONName]]"'[[if .Required]] required[[end]] />
     [[- else if .IsTextarea]]
     <x-textarea name="[[.JSONName]]" label="[[.Label]]" :value="[[if .Nullable]]deref [[end]].item.[[.Name]]" :error='.Err "[[.JSONName]]"' :rows="5" :maxlength="5000" />
     [[- else if .IsTime]]

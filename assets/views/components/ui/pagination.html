@@ -1,22 +1,25 @@
 {{/*
   Paginación para resultados db.Page[T] o page/totalPages manuales.
   <x-pagination :page=".users" base="/users" />
+  Los filtros van en base: :base='print "/users?q=" (urlquery .q)'
 */}}
-{{ define "ui/pagination" }}{{ $cur := 1 }}{{ $tot := 1 }}{{ if .page }}{{ $cur = .page.Page }}{{ $tot = .page.TotalPages }}{{ else }}{{ $cur = int (or .current 1) }}{{ $tot = int (or .total 1) }}{{ end }}{{ $param := or .param "page" }}{{ $base := or .base "" }}
+{{ define "ui/pagination" }}{{ $cur := 1 }}{{ $tot := 1 }}{{ if .page }}{{ $cur = .page.Page }}{{ $tot = .page.TotalPages }}{{ else }}{{ $cur = int (or .current 1) }}{{ $tot = int (or .total 1) }}{{ end }}{{ $param := or .param "page" }}{{ $base := or .base "" }}{{ $sep := "?" }}{{ if contains (print $base) "?" }}{{ $sep = "&" }}{{ end }}
 {{ if gt $tot 1 }}
 <nav aria-label="Paginación" class="flex items-center justify-center gap-1 {{ .class }}">
   {{ if gt $cur 1 }}
-    <a href="{{ $base }}?{{ $param }}={{ sub $cur 1 }}" class="inline-flex h-9 min-w-9 items-center justify-center rounded-lg border border-input bg-background px-3 text-xs font-medium text-foreground shadow-xs transition hover:bg-accent hover:text-accent-foreground" aria-label="Anterior">«</a>
+    <a href="{{ $base }}{{ $sep }}{{ $param }}={{ sub $cur 1 }}" class="inline-flex h-9 min-w-9 items-center justify-center rounded-lg border border-input bg-background px-3 text-xs font-medium text-foreground shadow-xs transition hover:bg-accent hover:text-accent-foreground" aria-label="Anterior">«</a>
   {{ else }}
     <span class="inline-flex h-9 min-w-9 items-center justify-center rounded-lg border border-input bg-background px-3 text-xs font-medium text-muted-foreground opacity-40" aria-disabled="true">«</span>
   {{ end }}
-  {{ range seq $tot }}
-    {{ if or (eq . 1) (eq . $tot) (and (ge . (sub $cur 2)) (le . (add $cur 2))) }}
-      <a href="{{ $base }}?{{ $param }}={{ . }}" class="inline-flex h-9 min-w-9 items-center justify-center rounded-lg px-3 text-xs font-medium transition {{ if eq . $cur }}bg-primary text-primary-foreground shadow-xs{{ else }}border border-input bg-background text-foreground hover:bg-accent hover:text-accent-foreground{{ end }}"{{ if eq . $cur }} aria-current="page"{{ end }}>{{ . }}</a>
+  {{ range pageWindow $cur $tot }}
+    {{ if . }}
+      <a href="{{ $base }}{{ $sep }}{{ $param }}={{ . }}" class="inline-flex h-9 min-w-9 items-center justify-center rounded-lg px-3 text-xs font-medium transition {{ if eq . $cur }}bg-primary text-primary-foreground shadow-xs{{ else }}border border-input bg-background text-foreground hover:bg-accent hover:text-accent-foreground{{ end }}"{{ if eq . $cur }} aria-current="page"{{ end }}>{{ . }}</a>
+    {{ else }}
+      <span class="px-1 text-xs text-muted-foreground" aria-hidden="true">…</span>
     {{ end }}
   {{ end }}
   {{ if lt $cur $tot }}
-    <a href="{{ $base }}?{{ $param }}={{ add $cur 1 }}" class="inline-flex h-9 min-w-9 items-center justify-center rounded-lg border border-input bg-background px-3 text-xs font-medium text-foreground shadow-xs transition hover:bg-accent hover:text-accent-foreground" aria-label="Siguiente">»</a>
+    <a href="{{ $base }}{{ $sep }}{{ $param }}={{ add $cur 1 }}" class="inline-flex h-9 min-w-9 items-center justify-center rounded-lg border border-input bg-background px-3 text-xs font-medium text-foreground shadow-xs transition hover:bg-accent hover:text-accent-foreground" aria-label="Siguiente">»</a>
   {{ else }}
     <span class="inline-flex h-9 min-w-9 items-center justify-center rounded-lg border border-input bg-background px-3 text-xs font-medium text-muted-foreground opacity-40" aria-disabled="true">»</span>
   {{ end }}

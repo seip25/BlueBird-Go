@@ -396,6 +396,12 @@ func IsUniqueViolation(err error) bool {
 	return strings.Contains(s, "unique constraint") || strings.Contains(s, "duplicate entry") || strings.Contains(s, "duplicate key")
 }
 
+// IsForeignKeyViolation reports whether err is a FOREIGN KEY constraint error:
+// the related record does not exist, or the deleted one is still in use.
+func IsForeignKeyViolation(err error) bool {
+	return err != nil && strings.Contains(strings.ToLower(err.Error()), "foreign key constraint")
+}
+
 // ─── Pagination ──────────────────────────────────────────────────────────────
 
 // Page is a page of results.

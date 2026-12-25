@@ -64,3 +64,30 @@ func TestOptionalAndCustom(t *testing.T) {
 		t.Fatalf("custom rule: %v", err)
 	}
 }
+
+func TestListsAndMapsAreValidated(t *testing.T) {
+	type item struct {
+		Qty int `json:"qty" validate:"required,min=1"`
+	}
+	type order struct {
+		Items []item          `json:"items" validate:"required"`
+		By    map[string]item `json:"by"`
+		Tags  []string        `json:"tags" validate:"max=2,dive,required,max=3"`
+		Next  []*order        `json:"next"`
+	}
+	ok := order{Items: []item{{1}}, Tags: []string{"a"}, Next: []*order{nil}}
+	if err := Struct(&ok, "en"); err != nil {
+		t.Fatal(err)
+	}
+	bad := order{Items: []item{{1}, {0}}, By: map[string]item{"k": {0}}, Tags: []string{"", "long"}, Next: []*order{{}}}
+	errs, _ := Struct(&bad, "en").(Errors)
+	for _, field := range []string{"items.1.qty", "by.k.qty", "tags.0", "tags.1", "next.0.items"} {
+		if errs.Get(field) == "" {
+			t.Errorf("no error for %s in %v", field, errs)
+		}
+	}
+	many := order{Items: make([]item, 5000)}
+	if errs, _ := Struct(&many, "en").(Errors); len(errs) == 0 || len(errs) > 101 {
+		t.Errorf("%d errors for a list of 5000", len(errs))
+	}
+}

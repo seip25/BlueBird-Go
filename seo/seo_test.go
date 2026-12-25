@@ -84,3 +84,20 @@ func TestRobotsAndIsPrivate(t *testing.T) {
 		t.Fatal("expected /about to be public")
 	}
 }
+
+func TestPrivatePrefixesAreWholeSegments(t *testing.T) {
+	private := []string{"/admin"}
+	for path, want := range map[string]bool{"/admin": true, "/admin/users": true, "/administracion": false} {
+		if IsPrivate(path, private) != want {
+			t.Errorf("IsPrivate(%s) != %v", path, want)
+		}
+	}
+	if got := strings.Join(RobotsRules([]string{"/admin", "/x/", "/y*", " "}), " "); got != "/admin$ /admin/ /admin? /x/ /y*" {
+		t.Error(got)
+	}
+	var s Sitemap // the zero value works
+	s.AddLocalized("blog", []string{"es", "en"})
+	if xml := string(s.XML()); !strings.Contains(xml, "<loc>/es/blog</loc>") || !strings.Contains(xml, `hreflang="x-default" href="/es/blog"`) {
+		t.Error(xml)
+	}
+}

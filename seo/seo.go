@@ -118,11 +118,38 @@ func (s *Sitemap) AddLocalized(path string, langs []string, opts ...Option) {
 }
 
 // XML renders the sitemap.
-func (s *Sitemap) XML() []byte {
+func (s *Sitemap) XML() []byte { return urlset(s.URLs) }
+
+// MaxURLs is the limit of a sitemap file; the search engines refuse longer ones.
+const MaxURLs = 50000
+
+// Pages is the number of files that the sitemap needs.
+func (s *Sitemap) Pages() int { return max(1, (len(s.URLs)+MaxURLs-1)/MaxURLs) }
+
+// PageXML renders the file n (from 1) of a long sitemap, nil if there is none.
+func (s *Sitemap) PageXML(n int) []byte {
+	if n < 1 || n > s.Pages() {
+		return nil
+	}
+	return urlset(s.URLs[(n-1)*MaxURLs : min(n*MaxURLs, len(s.URLs))])
+}
+
+// IndexXML lists the files of a long sitemap, served at self?page=N.
+func (s *Sitemap) IndexXML(self string) []byte {
+	var b strings.Builder
+	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?>` + "\n" + `<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">` + "\n")
+	for n := range s.Pages() {
+		fmt.Fprintf(&b, "  <sitemap><loc>%s?page=%d</loc></sitemap>\n", esc(self), n+1)
+	}
+	b.WriteString("</sitemapindex>\n")
+	return []byte(b.String())
+}
+
+func urlset(urls []URL) []byte {
 	var b strings.Builder
 	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?>` + "\n")
 	b.WriteString(`<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">` + "\n")
-	for _, u := range s.URLs {
+	for _, u := range urls {
 		b.WriteString("  <url>\n    <loc>" + esc(u.Loc) + "</loc>\n")
 		if !u.LastMod.IsZero() {
 			b.WriteString("    <lastmod>" + u.LastMod.UTC().Format("2006-01-02") + "</lastmod>\n")

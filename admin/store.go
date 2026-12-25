@@ -262,6 +262,17 @@ func formErrors(err error, meta *model.Meta) map[string]string {
 	if errors.As(err, &fe) {
 		return map[string]string{fe.column: fe.message}
 	}
+	if db.IsForeignKeyViolation(err) { // no driver says which column it is
+		out := map[string]string{}
+		for _, f := range meta.Fields {
+			if f.References != "" {
+				out[f.Column] = "Revisá que el registro relacionado exista"
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
 	if !db.IsUniqueViolation(err) {
 		return nil
 	}

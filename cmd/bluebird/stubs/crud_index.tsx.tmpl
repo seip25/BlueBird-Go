@@ -4,7 +4,7 @@ import { Link, http, visit } from "@bluebird";
 export interface [[.Type]]Item {
   id: number | string;
 [[- range .Fields]]
-  [[.JSONName]]?: [[if .IsBool]]boolean[[else if .IsNumber]]number[[else]]string[[end]] | null;
+  [[.JSONName]]?: [[if .IsBool]]boolean[[else if .IsNumber]]number[[else if .IsRef]]string | number[[else]]string[[end]] | null;
 [[- end]]
   [key: string]: unknown;
 }

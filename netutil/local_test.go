@@ -33,3 +33,17 @@ func TestRateKey(t *testing.T) {
 		t.Error("IPv4 must be used as it is")
 	}
 }
+
+func TestPathHasPrefix(t *testing.T) {
+	for _, c := range []struct {
+		path, prefix string
+		want         bool
+	}{
+		{"/api/hook", "/api/hook", true}, {"/api/hook/1", "/api/hook", true}, {"/api/hooks", "/api/hook", false},
+		{"/api/hook/1", "/api/hook/", true}, {"/apix", "/api*", true}, {"/x", "/", true}, {"/x", "", false},
+	} {
+		if got := PathHasPrefix(c.path, c.prefix); got != c.want {
+			t.Errorf("PathHasPrefix(%q, %q) = %v", c.path, c.prefix, got)
+		}
+	}
+}

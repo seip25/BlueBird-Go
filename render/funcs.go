@@ -62,15 +62,16 @@ func (e *Engine) funcs() template.FuncMap {
 			}
 			return out
 		},
-		"upper":     strings.ToUpper,
-		"lower":     strings.ToLower,
-		"title":     titleCase,
-		"trim":      strings.TrimSpace,
-		"replace":   func(s, old, new string) string { return strings.ReplaceAll(s, old, new) },
-		"contains":  strings.Contains,
-		"hasPrefix": strings.HasPrefix,
-		"hasSuffix": strings.HasSuffix,
-		"split":     strings.Split,
+		"pageWindow": func(cur, total any) []int { return pageWindow(int(toI(cur)), int(toI(total))) }, // 0 = gap
+		"upper":      strings.ToUpper,
+		"lower":      strings.ToLower,
+		"title":      titleCase,
+		"trim":       strings.TrimSpace,
+		"replace":    func(s, old, new string) string { return strings.ReplaceAll(s, old, new) },
+		"contains":   strings.Contains,
+		"hasPrefix":  strings.HasPrefix,
+		"hasSuffix":  strings.HasSuffix,
+		"split":      strings.Split,
 		"join": func(sep string, v any) string {
 			rv := reflect.ValueOf(v)
 			if rv.Kind() != reflect.Slice {

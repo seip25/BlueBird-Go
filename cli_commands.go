@@ -284,6 +284,23 @@ func (a *App) hasTable(ctx context.Context, name string) (bool, error) {
 	return n > 0, err
 }
 
+// hasColumn is needed because SQLite reads an unknown "column" as a text.
+func (a *App) hasColumn(ctx context.Context, table, column string) (bool, error) {
+	d := a.conn()
+	q := "SELECT COUNT(*) FROM information_schema.columns WHERE table_name = ? AND column_name = ? AND table_schema = "
+	switch d.Dialect() {
+	case db.SQLite:
+		q = "SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?"
+	case db.Postgres:
+		q += "current_schema()"
+	default:
+		q += "DATABASE()"
+	}
+	var n int64
+	err := d.Value(ctx, &n, q, table, column)
+	return n > 0, err
+}
+
 // resealColumns seals again the values of the given "table.column" (by default
 // the 2FA secrets of the users and of the admin panel).
 func (a *App) resealColumns(ctx context.Context, targets []string) (int, error) {
@@ -297,22 +314,19 @@ func (a *App) resealColumns(ctx context.Context, targets []string) (int, error) 
 		if !ok || table == "" || column == "" {
 			return total, fmt.Errorf("%q: use table.column", t)
 		}
-		exists, err := a.hasTable(ctx, table)
+		exists, err := a.hasColumn(ctx, table, column)
 		if err != nil {
 			return total, err
 		}
 		if !exists {
 			if explicit {
-				return total, fmt.Errorf("the table %q does not exist", table)
+				return total, fmt.Errorf("%s does not exist", t)
 			}
-			continue
+			continue // a model or a panel without 2FA
 		}
 		col := d.Quote(column)
 		rows, err := d.Query(ctx, "SELECT DISTINCT "+col+" AS sealed FROM "+d.Quote(table)+" WHERE "+col+" IS NOT NULL AND "+col+" <> ''")
 		if err != nil {
-			if !explicit { // a model without 2FA
-				continue
-			}
 			return total, err
 		}
 		for _, r := range rows {

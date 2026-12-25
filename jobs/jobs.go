@@ -534,7 +534,7 @@ func (q *Queue) prune(ctx context.Context, status string, age time.Duration) (in
 	if err != nil {
 		return 0, err
 	}
-	res, err := d.Exec(ctx, `DELETE FROM bb_jobs WHERE status = ? AND updated_at < ?`, status, time.Now().Add(-age).UnixMilli())
+	res, err := d.Exec(ctx, `DELETE FROM bb_jobs WHERE status = ? AND updated_at <= ?`, status, time.Now().Add(-age).UnixMilli())
 	return res.RowsAffected, err
 }
 

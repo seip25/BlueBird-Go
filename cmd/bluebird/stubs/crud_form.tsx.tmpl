@@ -11,7 +11,7 @@ const toInput = (iso: unknown, length: number) => {
 // The server gets the instant with its time zone.
 const fromInput = (v: string) => (v ? new Date(v.length === 10 ? v + "T00:00" : v).toISOString() : "");
 [[end]]
-export default function [[.Plural]]Form({ item = {}, isEdit = false }: { item?: Record<string, any>; isEdit?: boolean }) {
+export default function [[.Plural]]Form({ item = {}, isEdit = false[[if .Refs]], options = {}[[end]] }: { item?: Record<string, any>; isEdit?: boolean[[if .Refs]]; options?: Record<string, { value: string | number; label: string }[]>[[end]] }) {
   const form = useForm({
     [[- range .Fields]]
     [[.JSONName]]: [[if .IsBool]]Boolean(item.[[.JSONName]])[[else if .IsTime]]String(item.[[.JSONName]] ?? "")[[else]]String(item.[[.JSONName]] ?? "")[[end]],
@@ -50,7 +50,20 @@ export default function [[.Plural]]Form({ item = {}, isEdit = false }: { item?: 
         [[- else]]
         <div>
           <label htmlFor="f-[[.JSONName]]" className="block text-sm font-medium">[[.Label]]</label>
-          [[- if .IsTextarea]]
+          [[- if .IsRef]]
+          <select
+            id="f-[[.JSONName]]"
+            [[- if .Required]]
+            required
+            [[- end]]
+            value={form.data.[[.JSONName]]}
+            onChange={(e) => form.setData("[[.JSONName]]", e.target.value)}
+            className="mt-1 h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
+          >
+            <option value="">Elegí una opción</option>
+            {(options.[[.JSONName]] ?? []).map((o) => <option key={o.value} value={String(o.value)}>{o.label}</option>)}
+          </select>
+          [[- else if .IsTextarea]]
           <textarea
             id="f-[[.JSONName]]"
             rows={4}

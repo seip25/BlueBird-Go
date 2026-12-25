@@ -23,11 +23,12 @@ func TestGeneratedApps(t *testing.T) {
 	}
 	t.Chdir(t.TempDir())
 	base, _ := os.Getwd()
+	refs := []string{"crud", "Sale", "--fields", "note:string,product:ref,seller:ref:User?,total:float"}
 	apps := map[string][][]string{ // template → generators
-		"web":     {{"crud", "Product", "--fields", testFields}},
+		"web":     {{"crud", "Product", "--fields", testFields}, refs},
 		"minimal": {{"model", "Note", "--fields", "title:string,due:date?"}, {"crud", "Note"}, {"crud", "Tag", "--uuid", "--soft"}, {"auth"}, {"admin"}},
-		"api":     {{"crud", "Product", "--fields", testFields}, {"model", "Item"}},
-		"react":   {{"auth", "--react"}, {"crud", "Product", "--react", "--fields", testFields}},
+		"api":     {{"crud", "Product", "--fields", testFields}, {"model", "Item"}, {"crud", "Order", "--fields", "product:ref"}},
+		"react":   {{"auth", "--react"}, {"crud", "Product", "--react", "--fields", testFields}, append(refs, "--react")},
 	}
 	for tpl, gens := range apps {
 		if err := cmdNew(append([]string{tpl, "--no-install", "--yes"}, map[bool][]string{true: {"--template", "minimal", "--react"}, false: {"--template", tpl}}[tpl == "react"]...)); err != nil {
@@ -77,7 +78,7 @@ func TestParseFieldSpecs(t *testing.T) {
 	if tag := fields[0].ModelTag(); !strings.HasPrefix(tag, "`db:\"name,size:200,unique\"") {
 		t.Errorf("the first value of the db tag must be the column: %s", tag)
 	}
-	for _, bad := range []string{"a:strng", "id:int", "base:string", "a:int,A:int", "a:bool=si", "a:int=x", "a b:int", "a:string=`x`", "a:int?=3"} {
+	for _, bad := range []string{"a:strng", "id:int", "base:string", "a:int,A:int", "a:bool=si", "a:int=x", "a b:int", "a:ref", "a:int:User", "a:string=`x`", "a:int?=3"} {
 		if _, err := parseFieldSpecs(bad); err == nil {
 			t.Errorf("%q was accepted", bad)
 		}

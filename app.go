@@ -25,6 +25,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -570,13 +571,25 @@ func (a *App) SEO(o seo.Options) {
 				return
 			}
 		}
+		out := s.XML
+		if page := r.URL.Query().Get("page"); page != "" {
+			n, _ := strconv.Atoi(page)
+			body := s.PageXML(n)
+			if body == nil {
+				http.NotFound(w, r)
+				return
+			}
+			out = func() []byte { return body }
+		} else if s.Pages() > 1 {
+			out = func() []byte { return s.IndexXML(s.Base + "/sitemap.xml") }
+		}
 		w.Header().Set("Content-Type", "application/xml; charset=utf-8")
 		if config.AppURL() != "" {
 			w.Header().Set("Cache-Control", "public, max-age=3600")
 		} else { // the links come from the Host header: a shared cache must not keep them
 			w.Header().Set("Cache-Control", "private, no-cache")
 		}
-		_, _ = w.Write(s.XML())
+		_, _ = w.Write(out())
 	})
 	a.mux.HandleFunc("GET /robots.txt", func(w http.ResponseWriter, r *http.Request) {
 		rb := seo.Robots{Allow: o.Allow, Disallow: seo.RobotsRules(disallow), Sitemap: base(r) + "/sitemap.xml"}
