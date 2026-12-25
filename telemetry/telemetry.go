@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"runtime"
 	"sort"
@@ -46,6 +47,7 @@ type Span struct {
 	Attributes map[string]string
 
 	tracer *Tracer
+	mu     sync.Mutex // Attributes, StatusCode and StatusMsg
 	ended  atomic.Bool
 }
 
@@ -54,6 +56,8 @@ func (s *Span) SetAttr(k, v string) {
 	if s == nil {
 		return
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if s.Attributes == nil {
 		s.Attributes = map[string]string{}
 	}
@@ -65,6 +69,8 @@ func (s *Span) RecordError(err error) {
 	if s == nil || err == nil {
 		return
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.StatusCode = 2
 	s.StatusMsg = err.Error()
 }
@@ -98,6 +104,7 @@ type Tracer struct {
 
 	mu      sync.Mutex
 	pending []*Span
+	timer   *time.Timer // pending export of an incomplete batch
 
 	metricsMu    sync.RWMutex
 	reqCounts    map[string]int64
@@ -165,17 +172,38 @@ func (t *Tracer) recordSpan(s *Span) {
 		return
 	}
 	t.mu.Lock()
+	if len(t.pending) >= maxPending { // the collector is down: do not grow forever
+		t.pending = append(t.pending[:0], t.pending[1:]...)
+	}
 	t.pending = append(t.pending, s)
-	shouldFlush := len(t.pending) >= 32
+	full := len(t.pending)%batchSize == 0
+	if !full && t.timer == nil {
+		t.timer = time.AfterFunc(flushEvery, t.export)
+	}
 	t.mu.Unlock()
-	if shouldFlush {
-		go func() {
-			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-			defer cancel()
-			_ = t.Flush(ctx)
-		}()
+	if full {
+		go t.export()
 	}
 }
+
+const (
+	batchSize  = 32
+	maxPending = 2048
+	flushEvery = 5 * time.Second
+)
+
+func (t *Tracer) export() {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := t.Flush(ctx); err != nil {
+		slog.Warn("telemetry: spans not exported", "error", err)
+	}
+}
+
+// Shutdown exports the last spans. Register it so they are not lost:
+//
+//	app.OnShutdown(tracer.Shutdown)
+func (t *Tracer) Shutdown(ctx context.Context) error { return t.Flush(ctx) }
 
 // Flush exports all buffered spans to the configured OTLP/HTTP JSON endpoint.
 func (t *Tracer) Flush(ctx context.Context) error {
@@ -185,6 +213,10 @@ func (t *Tracer) Flush(ctx context.Context) error {
 	t.mu.Lock()
 	batch := t.pending
 	t.pending = nil
+	if t.timer != nil {
+		t.timer.Stop()
+		t.timer = nil
+	}
 	t.mu.Unlock()
 	if len(batch) == 0 {
 		return nil
@@ -192,6 +224,7 @@ func (t *Tracer) Flush(ctx context.Context) error {
 
 	otlpSpans := make([]map[string]any, 0, len(batch))
 	for _, s := range batch {
+		s.mu.Lock()
 		attrs := make([]map[string]any, 0, len(s.Attributes))
 		for k, v := range s.Attributes {
 			attrs = append(attrs, map[string]any{
@@ -209,6 +242,7 @@ func (t *Tracer) Flush(ctx context.Context) error {
 			"attributes":        attrs,
 			"status":            map[string]any{"code": s.StatusCode, "message": s.StatusMsg},
 		}
+		s.mu.Unlock()
 		if s.ParentID != "" {
 			sp["parentSpanId"] = s.ParentID
 		}
@@ -285,16 +319,18 @@ func (t *Tracer) Middleware(next http.Handler) http.Handler {
 
 		dur := time.Since(sp.StartTime)
 		sp.SetAttr("http.response.status_code", strconv.Itoa(sw.status))
+		sp.mu.Lock()
 		if sw.status >= 500 {
 			sp.StatusCode = 2
 			t.errorReqs.Add(1)
-		} else {
+		} else if sp.StatusCode == 0 { // keep the error of RecordError
 			sp.StatusCode = 1
 		}
+		sp.mu.Unlock()
 		sp.End()
 
 		t.totalReqs.Add(1)
-		key := fmt.Sprintf(`method=%q,status="%d"`, r.Method, sw.status)
+		key := fmt.Sprintf(`method=%q,status="%d"`, methodLabel(r.Method), sw.status)
 		t.metricsMu.Lock()
 		t.reqCounts[key]++
 		t.reqDurationS[key] += dur.Seconds()
@@ -349,7 +385,27 @@ func parseTraceparent(h string) (traceID, spanID string) {
 	if len(parts) < 4 || len(parts[1]) != 32 || len(parts[2]) != 16 {
 		return "", ""
 	}
-	return strings.ToLower(parts[1]), strings.ToLower(parts[2])
+	traceID, spanID = strings.ToLower(parts[1]), strings.ToLower(parts[2])
+	if !validID(traceID) || !validID(spanID) {
+		return "", ""
+	}
+	return traceID, spanID
+}
+
+// validID reports whether s is hexadecimal and not all zeros (W3C trace context).
+func validID(s string) bool {
+	_, err := hex.DecodeString(s)
+	return err == nil && strings.Trim(s, "0") != ""
+}
+
+// methodLabel groups the methods that do not exist: the client chooses them, and
+// each different one would be a new metric kept in memory forever.
+func methodLabel(m string) string {
+	switch m {
+	case "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "CONNECT", "TRACE":
+		return m
+	}
+	return "OTHER"
 }
 
 func randHex(n int) string {
@@ -364,7 +420,9 @@ type statusWriter struct {
 }
 
 func (w *statusWriter) WriteHeader(code int) {
-	w.status = code
+	if code >= 200 { // 1xx are not the final status
+		w.status = code
+	}
 	w.ResponseWriter.WriteHeader(code)
 }
 

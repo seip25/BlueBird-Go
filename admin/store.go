@@ -3,6 +3,7 @@ package admin
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"reflect"
 	"strconv"
@@ -43,10 +44,10 @@ func listRows(ctx context.Context, d *db.DB, meta *model.Meta, search string, pa
 		where = append(where, d.Quote(meta.DeletedAt.Column)+" IS NULL")
 	}
 	if search != "" && len(searchable) > 0 {
-		pat := "%" + strings.ToLower(strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(search)) + "%"
+		pat := "%" + strings.ToLower(db.LikeEscape(search)) + "%"
 		var likes []string
 		for _, sc := range searchable {
-			likes = append(likes, "LOWER("+d.Quote(sc)+") LIKE ? ESCAPE '\\'")
+			likes = append(likes, "LOWER("+d.Quote(sc)+") LIKE ?"+d.LikeEscapeClause())
 			args = append(args, pat)
 		}
 		where = append(where, "("+strings.Join(likes, " OR ")+")")
@@ -156,6 +157,9 @@ func insertRow(ctx context.Context, d *db.DB, meta *model.Meta, values map[strin
 		if f.Hash {
 			s, _ := v.(string)
 			if s == "" {
+				if !f.Nullable && !f.HasDefault {
+					return &fieldError{f.Column, "Es obligatorio"}
+				}
 				continue
 			}
 			hashed, err := hash.Make(s)
@@ -230,18 +234,48 @@ func updateRow(ctx context.Context, d *db.DB, meta *model.Meta, id string, value
 }
 
 func deleteRowByID(ctx context.Context, d *db.DB, meta *model.Meta, id string) error {
+	var res db.Result
+	var err error
 	if meta.SoftDeletes() {
-		q := fmt.Sprintf("UPDATE %s SET %s = ? WHERE %s = ?",
-			d.Quote(meta.Table),
-			d.Quote(meta.DeletedAt.Column),
-			d.Quote(meta.PK.Column),
-		)
-		_, err := d.Exec(ctx, q, time.Now().UTC(), id)
-		return err
+		col := d.Quote(meta.DeletedAt.Column)
+		q := fmt.Sprintf("UPDATE %s SET %s = ? WHERE %s = ? AND %s IS NULL", d.Quote(meta.Table), col, d.Quote(meta.PK.Column), col)
+		res, err = d.Exec(ctx, q, time.Now().UTC(), id)
+	} else {
+		res, err = d.Exec(ctx, fmt.Sprintf("DELETE FROM %s WHERE %s = ?", d.Quote(meta.Table), d.Quote(meta.PK.Column)), id)
 	}
-	q := fmt.Sprintf("DELETE FROM %s WHERE %s = ?", d.Quote(meta.Table), d.Quote(meta.PK.Column))
-	_, err := d.Exec(ctx, q, id)
+	if err == nil && res.RowsAffected == 0 {
+		return db.ErrNotFound
+	}
 	return err
+}
+
+// fieldError is an invalid value: it is shown next to its field.
+type fieldError struct{ column, message string }
+
+func (e *fieldError) Error() string { return "admin: " + e.column + ": " + e.message }
+
+// formErrors turns the errors caused by the submitted values into messages for
+// the form (nil = another kind of error).
+func formErrors(err error, meta *model.Meta) map[string]string {
+	var fe *fieldError
+	if errors.As(err, &fe) {
+		return map[string]string{fe.column: fe.message}
+	}
+	if !db.IsUniqueViolation(err) {
+		return nil
+	}
+	// The driver message names the column (SQLite, Postgres) or the index.
+	var qe *db.QueryError
+	msg := err.Error()
+	if errors.As(err, &qe) {
+		msg = qe.Err.Error()
+	}
+	for _, f := range meta.Fields {
+		if f.Unique && strings.Contains(msg, f.Column) {
+			return map[string]string{f.Column: "Ya existe un registro con ese valor"}
+		}
+	}
+	return nil
 }
 
 func coerceFieldValue(f *model.Field, raw string) (any, error) {
@@ -261,14 +295,14 @@ func coerceFieldValue(f *model.Field, raw string) (any, error) {
 				return t.UTC(), nil
 			}
 		}
-		return nil, fmt.Errorf("invalid datetime %q for %s", raw, f.Column)
+		return nil, &fieldError{f.Column, "Fecha inválida"}
 	case bt.Kind() == reflect.Int, bt.Kind() == reflect.Int8, bt.Kind() == reflect.Int16, bt.Kind() == reflect.Int32, bt.Kind() == reflect.Int64:
 		if raw == "" {
 			return int64(0), nil
 		}
 		n, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil {
-			return nil, fmt.Errorf("invalid integer %q for %s", raw, f.Column)
+			return nil, &fieldError{f.Column, "Debe ser un número entero"}
 		}
 		return n, nil
 	case bt.Kind() == reflect.Uint, bt.Kind() == reflect.Uint8, bt.Kind() == reflect.Uint16, bt.Kind() == reflect.Uint32, bt.Kind() == reflect.Uint64:
@@ -277,7 +311,7 @@ func coerceFieldValue(f *model.Field, raw string) (any, error) {
 		}
 		n, err := strconv.ParseUint(raw, 10, 64)
 		if err != nil {
-			return nil, fmt.Errorf("invalid unsigned integer %q for %s", raw, f.Column)
+			return nil, &fieldError{f.Column, "Debe ser un número entero positivo"}
 		}
 		return n, nil
 	case bt.Kind() == reflect.Float32, bt.Kind() == reflect.Float64:
@@ -286,7 +320,7 @@ func coerceFieldValue(f *model.Field, raw string) (any, error) {
 		}
 		n, err := strconv.ParseFloat(raw, 64)
 		if err != nil {
-			return nil, fmt.Errorf("invalid number %q for %s", raw, f.Column)
+			return nil, &fieldError{f.Column, "Debe ser un número"}
 		}
 		return n, nil
 	default:

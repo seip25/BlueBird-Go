@@ -229,7 +229,10 @@ func pageInfo(p any) (int, int) {
 		rv = rv.Elem()
 	}
 	if rv.Kind() == reflect.Struct {
-		if m := rv.Addr().MethodByName("PageInfo"); m.IsValid() {
+		pv := reflect.New(rv.Type()) // rv may not be addressable (struct by value)
+		pv.Elem().Set(rv)
+		if m := pv.MethodByName("PageInfo"); m.IsValid() && m.Type().NumIn() == 0 && m.Type().NumOut() == 2 &&
+			m.Type().Out(0).Kind() == reflect.Int && m.Type().Out(1).Kind() == reflect.Int {
 			out := m.Call(nil)
 			return int(out[0].Int()), int(out[1].Int())
 		}

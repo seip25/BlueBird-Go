@@ -3,7 +3,7 @@ package migrate
 import "strings"
 
 // SplitStatements splits SQL on ";" outside quotes, comments and
-// BEGIN…END blocks (triggers). Empty statements and comment-only chunks are dropped.
+// BEGIN…END blocks (triggers) and $$ … $$ bodies (Postgres functions). Empty statements and comment-only chunks are dropped.
 func SplitStatements(src string) []string {
 	var out []string
 	var b strings.Builder
@@ -54,6 +54,15 @@ func SplitStatements(src string) []string {
 			}
 			b.WriteString(src[i : j+1])
 			i = j
+			continue
+		case c == '$' && dollarTag(src[i:]) != "":
+			tag := dollarTag(src[i:])
+			end := strings.Index(src[i+len(tag):], tag)
+			if end < 0 {
+				end = n - i - 2*len(tag)
+			}
+			b.WriteString(src[i : i+end+2*len(tag)])
+			i += end + 2*len(tag) - 1
 			continue
 		case isWordStart(src, i):
 			word := readWord(src, i)
@@ -111,4 +120,19 @@ func onlyComments(s string) bool {
 		}
 	}
 	return true
+}
+
+// dollarTag returns the Postgres quote at the start of s: $$ or $name$.
+func dollarTag(s string) string {
+	for i := 1; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c == '$':
+			return s[:i+1]
+		case c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || i > 1 && c >= '0' && c <= '9':
+		default:
+			return ""
+		}
+	}
+	return ""
 }

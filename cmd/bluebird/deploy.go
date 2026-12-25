@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -21,6 +22,7 @@ import (
 	"time"
 
 	"github.com/seip25/bluebird-go/config"
+	"github.com/seip25/bluebird-go/db"
 )
 
 type deployConfig struct {
@@ -571,11 +573,15 @@ func cmdDeployBackup(args []string) error {
 	}
 	ts := time.Now().Format("20060102-150405")
 	remoteFile := fmt.Sprintf("%s/shared/storage/backups/%s-%s.db.gz", d.Path, d.Name, ts)
+	asUser := ""
+	if d.Systemd { // files created by root would not be writable by the app
+		asUser = "sudo -u " + shellQuote(d.User) + " env APP_ENV=production "
+	}
 	script := fmt.Sprintf(`set -euo pipefail
-mkdir -p %s/shared/storage/backups
+`+asUser+`mkdir -p %s/shared/storage/backups
 cd %s/shared
 if [ -x %s/current/%s ]; then
-  %s/current/%s db:backup --gzip --out %s
+  `+asUser+`%s/current/%s db:backup --gzip --out %s
 else
   gzip -c %s/shared/database/app.db > %s
 fi
@@ -668,7 +674,7 @@ func packageLocalRelease(deployDir string, d deployConfig, version, binPath stri
 		if _, err := os.Stat(dbPath); err != nil {
 			return "", nil, fmt.Errorf("--with-db requested but %s does not exist", dbPath)
 		}
-		if _, err := copyFileAndHash(dbPath, filepath.Join(relDir, "app.db"), 0o600); err != nil {
+		if err := snapshotDB(dbPath, filepath.Join(relDir, "app.db")); err != nil {
 			return "", nil, fmt.Errorf("package db: %w", err)
 		}
 		hasDB = true
@@ -690,6 +696,24 @@ func packageLocalRelease(deployDir string, d deployConfig, version, binPath stri
 		return "", nil, err
 	}
 	return relDir, meta, nil
+}
+
+// snapshotDB copies a SQLite database that may be in use. Copying the file would
+// miss the changes that are still in the write-ahead log.
+func snapshotDB(src, dst string) error {
+	abs, err := filepath.Abs(dst)
+	if err != nil {
+		return err
+	}
+	if src, err = filepath.Abs(src); err != nil {
+		return err
+	}
+	d, err := db.Open(db.Config{Type: db.SQLite, File: src})
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	return d.BackupTo(context.Background(), abs)
 }
 
 func listLocalReleases(deployDir string) []releaseMeta {
@@ -826,12 +850,14 @@ func runDeploy(d deployConfig, opts deployOptions) error {
 			}
 		}
 		if _, err := os.Stat(filepath.Join("resources", "css", "app.css")); err == nil && config.Get("TAILWIND_MODE") != "play" {
-			_ = cmdCSS([]string{"build"})
+			if err := cmdCSS([]string{"build"}); err != nil {
+				return fmt.Errorf("css build: %w (use --no-build to deploy the current public/css/app.css)", err)
+			}
 		}
 	}
 
 	fmt.Printf("→ Compilando %s para linux/%s\n", d.Name, d.Arch)
-	if err := cmdBuild([]string{"--os", "linux", "--arch", d.Arch, "--out", "dist"}); err != nil {
+	if err := cmdBuild([]string{"--os", "linux", "--arch", d.Arch, "--out", "dist", "--no-css"}); err != nil {
 		return err
 	}
 	bin := filepath.Join("dist", fmt.Sprintf("%s-linux-%s", d.Name, d.Arch))
@@ -859,7 +885,10 @@ func runDeploy(d deployConfig, opts deployOptions) error {
 	// Handle .env.production safely: first deploy copies automatically; subsequent
 	// deploys only overwrite if --sync-env is passed AND confirmed.
 	firstDeploy := false
-	remoteEnvExists := remoteFileExists(d, d.Path+"/shared/.env")
+	remoteEnvExists, err := remoteFileCheck(d, d.Path+"/shared/.env")
+	if err != nil { // do not take a connection error for a first deploy: it would replace the .env
+		return err
+	}
 	if !remoteEnvExists {
 		if _, err := os.Stat("deploy/.env.production"); err == nil {
 			firstDeploy = true
@@ -867,7 +896,7 @@ func runDeploy(d deployConfig, opts deployOptions) error {
 			if err := ensureRemoteDir(d, d.Path+"/shared"); err != nil {
 				return err
 			}
-			if err := copyToTarget(d, "deploy/.env.production", d.Path+"/shared/.env"); err != nil {
+			if err := copySecret(d, "deploy/.env.production", d.Path+"/shared/.env"); err != nil {
 				return err
 			}
 		}
@@ -875,7 +904,7 @@ func runDeploy(d deployConfig, opts deployOptions) error {
 		if _, err := os.Stat("deploy/.env.production"); err == nil {
 			ok := opts.Yes || (isInteractiveTerminal() && defaultPrompter.askBool("¿Sobrescribir shared/.env en producción con deploy/.env.production?", false))
 			if ok {
-				if err := copyToTarget(d, "deploy/.env.production", d.Path+"/shared/.env"); err != nil {
+				if err := copySecret(d, "deploy/.env.production", d.Path+"/shared/.env"); err != nil {
 					return err
 				}
 				fmt.Println("✓ shared/.env sincronizado")
@@ -886,27 +915,18 @@ func runDeploy(d deployConfig, opts deployOptions) error {
 	// Optional database upload (ONLY when --with-db is explicitly specified, with mandatory remote backup first).
 	if opts.WithDB {
 		localDB := filepath.Join(relLocalDir, "app.db")
-		fmt.Println("→ Respaldando base de datos remota antes de subir database/app.db…")
-		backupScript := fmt.Sprintf(`set -euo pipefail
-mkdir -p %s/shared/database %s/shared/storage/backups
-if [ -f %s/shared/database/app.db ]; then
-  cp %s/shared/database/app.db %s/shared/storage/backups/pre-%s-$(date +%%Y%%m%%d-%%H%%M%%S).db
-fi
-`, shellQuote(d.Path), shellQuote(d.Path), shellQuote(d.Path), shellQuote(d.Path), shellQuote(d.Path), version)
-		if err := execRemoteScript(d, backupScript); err != nil {
+		fmt.Println("→ Subiendo la base de datos (la actual se respalda antes de reemplazarla)…")
+		if err := copySecret(d, localDB, d.Path+"/shared/database/app.db.new"); err != nil {
 			return err
 		}
-		if err := copyToTarget(d, localDB, d.Path+"/shared/database/app.db"); err != nil {
-			return err
-		}
-		fmt.Println("✓ Base de datos subida (backup previo conservado en shared/storage/backups/)")
 	}
 
 	data := struct {
 		deployConfig
 		Release     string
 		FirstDeploy bool
-	}{d, version, firstDeploy}
+		WithDB      bool
+	}{d, version, firstDeploy, opts.WithDB}
 	script, err := renderDeployTpl("remote-deploy", remoteDeployTpl, data)
 	if err != nil {
 		return err
@@ -975,6 +995,47 @@ func remoteFileExists(d deployConfig, path string) bool {
 		return err == nil
 	}
 	return exec.Command("ssh", d.sshArgs("test -f "+shellQuote(path))...).Run() == nil
+}
+
+// remoteFileCheck is remoteFileExists for the cases where a connection error
+// must not be taken for a missing file (ssh exits with 255, test with 1).
+func remoteFileCheck(d deployConfig, path string) (bool, error) {
+	if d.Mode == "local" {
+		return remoteFileExists(d, path), nil
+	}
+	err := exec.Command("ssh", d.sshArgs("test -f "+shellQuote(path))...).Run()
+	var ee *exec.ExitError
+	if err == nil {
+		return true, nil
+	}
+	if errors.As(err, &ee) && ee.ExitCode() == 1 {
+		return false, nil
+	}
+	return false, fmt.Errorf("checking %s on the server: %w", path, err)
+}
+
+// copySecret uploads a file that only its owner may read. It is never readable
+// by others, not even during the upload, and an interrupted upload leaves the
+// previous file in place.
+func copySecret(d deployConfig, localPath, remotePath string) error {
+	tmp := remotePath + ".new"
+	if d.Mode == "local" {
+		if err := os.MkdirAll(filepath.Dir(remotePath), 0o755); err != nil {
+			return err
+		}
+		_ = os.Remove(tmp)
+		if _, err := copyFileAndHash(localPath, tmp, 0o600); err != nil {
+			return err
+		}
+		return os.Rename(tmp, remotePath)
+	}
+	if err := run("ssh", d.sshArgs("mkdir -p "+shellQuote(filepath.ToSlash(filepath.Dir(remotePath)))+" && install -m 600 /dev/null "+shellQuote(tmp))...); err != nil {
+		return err
+	}
+	if err := run("scp", d.scpArgs(localPath, tmp, false)...); err != nil {
+		return err
+	}
+	return run("ssh", d.sshArgs("mv -f "+shellQuote(tmp)+" "+shellQuote(remotePath))...)
 }
 
 func copyToTarget(d deployConfig, localPath, remotePath string) error {
@@ -1084,6 +1145,8 @@ server {
     location /_bb/ {
         proxy_pass http://127.0.0.1:[[.Port]];
         proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
         expires 30d;
     }
 
@@ -1179,6 +1242,33 @@ fi
 const remoteDeployTpl = `set -euo pipefail
 chmod +x [[.Path]]/releases/[[.Release]]/[[.Name]]
 mkdir -p [[.Path]]/shared/database [[.Path]]/shared/storage/backups
+[[- if .WithDB]]
+
+# Replace the database with the service stopped: writing over a file in use
+# corrupts it. If anything fails later the previous one is put back.
+DB=[[.Path]]/shared/database/app.db
+BACKUP=[[.Path]]/shared/storage/backups/pre-[[.Release]]-$(date +%Y%m%d-%H%M%S).db
+restore_db() {
+  [[if .Systemd]]systemctl stop [[.Name]] || true[[end]]
+  if [ -f "$BACKUP" ]; then
+    echo "↺ Restoring the previous database"
+    rm -f "$DB-wal" "$DB-shm"
+    cp -p "$BACKUP" "$DB"
+    if [ -f "$BACKUP-wal" ]; then cp -p "$BACKUP-wal" "$DB-wal"; fi
+  fi
+}
+[[- if .Systemd]]
+systemctl stop [[.Name]] 2>/dev/null || true
+[[- end]]
+if [ -f "$DB" ]; then
+  cp -p "$DB" "$BACKUP"
+  if [ -f "$DB-wal" ]; then cp -p "$DB-wal" "$BACKUP-wal"; fi
+  echo "✓ Previous database saved in $BACKUP"
+fi
+trap 'restore_db[[if .Systemd]]; systemctl start [[.Name]] || true[[end]]' ERR
+mv -f "$DB.new" "$DB"
+rm -f "$DB-wal" "$DB-shm"
+[[- end]]
 [[if .Systemd]]chown -R [[.User]]:[[.User]] [[.Path]]/shared[[end]]
 if [ -f [[.Path]]/shared/.env ]; then chmod 600 [[.Path]]/shared/.env; fi
 
@@ -1214,10 +1304,16 @@ if [ "$HEALTHY" -ne 1 ]; then
   if [ -n "$PREV_TARGET" ] && [ -d "$PREV_TARGET" ]; then
     echo "↺ Auto-rollback → $PREV_TARGET"
     ln -sfn "$PREV_TARGET" [[.Path]]/current
+    [[- if .WithDB]]
+    restore_db
+    [[- end]]
     systemctl restart [[.Name]] || true
   fi
   exit 1
 fi
+[[- end]]
+[[- if .WithDB]]
+trap - ERR
 [[- end]]
 cd [[.Path]]/releases && ls -1dt */ | tail -n +[[addKeep .KeepReleases]] | xargs -r rm -rf
 `

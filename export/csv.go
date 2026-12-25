@@ -45,7 +45,7 @@ func SanitizeCell(s string) string {
 // without buffering the whole dataset in memory.
 type StreamWriter struct {
 	cw         *csv.Writer
-	flusher    http.Flusher
+	flush      func()
 	neutralize bool
 	count      int
 }
@@ -70,11 +70,17 @@ func NewCSVWriter(w io.Writer, headers []string, opts ...CSVOptions) (*StreamWri
 	if o.Delimiter != 0 {
 		cw.Comma = o.Delimiter
 	}
-	flusher, _ := w.(http.Flusher)
+	flush := func() {}
+	if rw, ok := w.(http.ResponseWriter); ok { // also behind middlewares
+		rc := http.NewResponseController(rw)
+		flush = func() { _ = rc.Flush() }
+	} else if f, ok := w.(http.Flusher); ok {
+		flush = f.Flush
+	}
 
 	sw := &StreamWriter{
 		cw:         cw,
-		flusher:    flusher,
+		flush:      flush,
 		neutralize: neutralize,
 	}
 	if len(headers) > 0 {
@@ -104,9 +110,7 @@ func (s *StreamWriter) WriteRow(cells []string) error {
 		if err := s.cw.Error(); err != nil {
 			return err
 		}
-		if s.flusher != nil {
-			s.flusher.Flush()
-		}
+		s.flush()
 	}
 	return nil
 }
@@ -130,9 +134,7 @@ func (s *StreamWriter) Flush() error {
 	if err := s.cw.Error(); err != nil {
 		return err
 	}
-	if s.flusher != nil {
-		s.flusher.Flush()
-	}
+	s.flush()
 	return nil
 }
 

@@ -99,6 +99,7 @@ func (e *Engine) funcs() template.FuncMap {
 			return template.HTML(strings.ReplaceAll(template.HTMLEscapeString(s), "\n", "<br>"))
 		},
 		"date":        formatDate,
+		"deref":       deref,
 		"formatNum":   formatNum,
 		"formatMoney": formatMoney,
 		"int":         func(v any) int { return int(toI(v)) },
@@ -423,6 +424,22 @@ func titleCase(s string) string {
 	return strings.Join(words, " ")
 }
 
+// deref returns what a pointer points to, and "" for nil: the value of a
+// nullable field in a form is {{ deref .item.Note }}.
+func deref(v any) any {
+	rv := reflect.ValueOf(v)
+	for rv.Kind() == reflect.Pointer {
+		if rv.IsNil() {
+			return ""
+		}
+		rv = rv.Elem()
+	}
+	if !rv.IsValid() {
+		return ""
+	}
+	return rv.Interface()
+}
+
 // formatDate formats a time (or RFC3339/SQL string) in APP_TIMEZONE:
 // {{ date "02/01/2006 15:04" .CreatedAt }}.
 func formatDate(layout string, v any) string {
@@ -446,10 +463,8 @@ func formatDate(layout string, v any) string {
 	if t.IsZero() {
 		return ""
 	}
-	if tz := config.Get("APP_TIMEZONE"); tz != "" {
-		if loc, err := time.LoadLocation(tz); err == nil {
-			t = t.In(loc)
-		}
+	if config.Get("APP_TIMEZONE") != "" {
+		t = t.In(config.Location())
 	}
 	return t.Format(layout)
 }

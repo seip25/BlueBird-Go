@@ -281,6 +281,7 @@ func TestBackupRestoreAndManagementEndpoints(t *testing.T) {
 
 	// Loopback restore rejects traversal names.
 	reqTrav := httptest.NewRequest(http.MethodPost, "/_bb/desktop/restore", strings.NewReader(`{"name":"../../etc/passwd"}`))
+	reqTrav.Host = "127.0.0.1:9000"
 	reqTrav.RemoteAddr = "127.0.0.1:5555"
 	recTrav := httptest.NewRecorder()
 	mux.ServeHTTP(recTrav, reqTrav)

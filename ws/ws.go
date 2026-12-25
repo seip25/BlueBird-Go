@@ -330,6 +330,10 @@ func (c *Conn) sendRaw(b []byte) {
 func (c *Conn) Join(room string) {
 	h := c.hub
 	h.mu.Lock()
+	if _, open := h.conns[c]; !open { // already closed: nobody would remove it from the room
+		h.mu.Unlock()
+		return
+	}
 	if h.rooms[room] == nil {
 		h.rooms[room] = map[*Conn]struct{}{}
 	}

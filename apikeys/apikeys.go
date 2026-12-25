@@ -99,17 +99,18 @@ func EnsureTable(ctx context.Context, d *db.DB) error {
 	if _, ok := ensuredDBs.Load(d); ok {
 		return nil
 	}
+	// VARCHAR: MySQL can neither index TEXT columns nor give them a default.
 	ddl := `CREATE TABLE IF NOT EXISTS bb_api_keys (
-		id TEXT PRIMARY KEY,
-		name TEXT NOT NULL,
-		prefix TEXT NOT NULL,
-		token_hash TEXT NOT NULL UNIQUE,
-		owner_id INTEGER NOT NULL DEFAULT 0,
-		scopes TEXT NOT NULL DEFAULT '[]',
-		expires_at TEXT NOT NULL DEFAULT '',
-		revoked_at TEXT NOT NULL DEFAULT '',
-		last_used_at TEXT NOT NULL DEFAULT '',
-		created_at TEXT NOT NULL
+		id VARCHAR(64) PRIMARY KEY,
+		name VARCHAR(255) NOT NULL,
+		prefix VARCHAR(64) NOT NULL,
+		token_hash VARCHAR(128) NOT NULL UNIQUE,
+		owner_id BIGINT NOT NULL DEFAULT 0,
+		scopes VARCHAR(2048) NOT NULL DEFAULT '[]',
+		expires_at VARCHAR(40) NOT NULL DEFAULT '',
+		revoked_at VARCHAR(40) NOT NULL DEFAULT '',
+		last_used_at VARCHAR(40) NOT NULL DEFAULT '',
+		created_at VARCHAR(40) NOT NULL
 	)`
 	if _, err := d.Exec(ctx, ddl); err != nil {
 		return err
@@ -187,6 +188,8 @@ func Create(ctx context.Context, opts CreateOptions) (*Created, error) {
 	}, nil
 }
 
+const lastUsedPrecision = time.Minute
+
 // Verify checks a plaintext token against the database, rejecting expired or
 // revoked keys and updating last_used_at.
 func Verify(ctx context.Context, token string, explicitDB ...*db.DB) (*Key, error) {
@@ -222,8 +225,10 @@ func Verify(ctx context.Context, token string, explicitDB ...*db.DB) (*Key, erro
 		return nil, ErrInvalidKey
 	}
 	now := time.Now().UTC()
-	k.LastUsedAt = &now
-	_, _ = d.Exec(ctx, `UPDATE bb_api_keys SET last_used_at = ? WHERE id = ?`, now.Format(time.RFC3339), k.ID)
+	if k.LastUsedAt == nil || now.Sub(*k.LastUsedAt) >= lastUsedPrecision { // not one write per request
+		_, _ = d.Exec(ctx, `UPDATE bb_api_keys SET last_used_at = ? WHERE id = ?`, now.Format(time.RFC3339), k.ID)
+		k.LastUsedAt = &now
+	}
 	return &k, nil
 }
 

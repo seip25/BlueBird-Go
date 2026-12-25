@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"net/http"
 	"reflect"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -21,6 +20,7 @@ import (
 	"github.com/seip25/bluebird-go/db"
 	"github.com/seip25/bluebird-go/i18n"
 	"github.com/seip25/bluebird-go/model"
+	"github.com/seip25/bluebird-go/ratelimit"
 	"github.com/seip25/bluebird-go/render"
 	"github.com/seip25/bluebird-go/table"
 )
@@ -72,6 +72,7 @@ type Panel struct {
 	bySlug     map[string]*Resource
 	app        *bluebird.App
 	views      *render.Engine
+	attempts   *ratelimit.Limiter // 2FA codes checked per account
 }
 
 // Mount registers the admin panel routes on a and returns the configured Panel.
@@ -130,6 +131,7 @@ func Mount(a *bluebird.App, opts ...Options) *Panel {
 		bySlug:     map[string]*Resource{},
 		app:        a,
 		views:      views,
+		attempts:   ratelimit.New(admin2FAMaxAttempts, admin2FAWindow),
 	}
 
 	for _, meta := range metas {
@@ -139,12 +141,13 @@ func Mount(a *bluebird.App, opts ...Options) *Panel {
 	}
 
 	g := a.Group(p.Prefix, o.Guard, p.twoFactorMiddleware)
+	perIP := ratelimit.PerIP(20, time.Minute)
 	g.Get("", p.indexHandler).NoIndex()
 	g.Get("/2fa", p.twoFactorPageHandler).NoIndex()
-	g.Post("/2fa/enable", p.enableTwoFactorHandler).NoIndex()
-	g.Post("/2fa/disable", p.disableTwoFactorHandler).NoIndex()
+	g.Post("/2fa/enable", p.enableTwoFactorHandler, perIP).NoIndex()
+	g.Post("/2fa/disable", p.disableTwoFactorHandler, perIP).NoIndex()
 	g.Get("/2fa/verify", p.verifyTwoFactorPageHandler).NoIndex()
-	g.Post("/2fa/verify", p.verifyTwoFactorHandler).NoIndex()
+	g.Post("/2fa/verify", p.verifyTwoFactorHandler, perIP).NoIndex()
 	g.Get("/{resource}", p.listPageHandler).NoIndex()
 	g.Get("/{resource}/rows", p.apiListHandler).NoIndex()
 	if !p.ReadOnly {
@@ -165,7 +168,7 @@ func (p *Panel) conn() *db.DB {
 	return db.Default()
 }
 
-func (p *Panel) render(c *bluebird.Ctx, page string, data bluebird.M, title string) error {
+func (p *Panel) render(c *bluebird.Ctx, page string, data bluebird.M, title string, opts ...render.Option) error {
 	twoFAEnabled := false
 	if id := c.User(); id != nil {
 		if rec, err := p.loadAdmin2FA(c, id.ID); err == nil {
@@ -183,7 +186,7 @@ func (p *Panel) render(c *bluebird.Ctx, page string, data bluebird.M, title stri
 	for k, v := range data {
 		view[k] = v
 	}
-	return p.views.Render(c.W, c.R, page, view, render.Title(title), render.NoIndex())
+	return p.views.Render(c.W, c.R, page, view, append([]render.Option{render.Title(title), render.NoIndex()}, opts...)...)
 }
 
 func (p *Panel) indexHandler(c *bluebird.Ctx) error {
@@ -255,6 +258,9 @@ func (p *Panel) createHandler(c *bluebird.Ctx) error {
 		return p.renderFormErrors(c, res, fields, p.Prefix+"/"+res.Slug, false, errs, "Nuevo "+res.Meta.Name)
 	}
 	if err := insertRow(c, p.conn(), res.Meta, vals); err != nil {
+		if errs := formErrors(err, res.Meta); errs != nil {
+			return p.renderFormErrors(c, res, cloneFieldsWithRaw(res.Fields, c), p.Prefix+"/"+res.Slug, false, errs, "Nuevo "+res.Meta.Name)
+		}
 		return err
 	}
 	c.Flash(res.Meta.Name+" creado", "success")
@@ -302,6 +308,9 @@ func (p *Panel) updateHandler(c *bluebird.Ctx) error {
 		return p.renderFormErrors(c, res, fields, p.Prefix+"/"+res.Slug+"/"+id, true, errs, "Editar "+res.Meta.Name)
 	}
 	if err := updateRow(c, p.conn(), res.Meta, id, vals); err != nil {
+		if errs := formErrors(err, res.Meta); errs != nil {
+			return p.renderFormErrors(c, res, cloneFieldsWithRaw(res.Fields, c), p.Prefix+"/"+res.Slug+"/"+id, true, errs, "Editar "+res.Meta.Name)
+		}
 		return err
 	}
 	c.Flash(res.Meta.Name+" actualizado", "success")
@@ -327,14 +336,13 @@ func (p *Panel) renderFormErrors(c *bluebird.Ctx, res *Resource, fields []FieldS
 		}
 		return c.Status(http.StatusUnprocessableEntity).JSON(bluebird.M{"success": false, "errors": list})
 	}
-	c.Status(http.StatusUnprocessableEntity)
 	return p.render(c, "form", bluebird.M{
 		"Resource": res,
 		"Fields":   fields,
 		"Action":   action,
 		"IsEdit":   isEdit,
 		"Errors":   errs,
-	}, title+" — "+p.Title)
+	}, title+" — "+p.Title, render.Status(http.StatusUnprocessableEntity))
 }
 
 func buildResource(meta *model.Meta) *Resource {
@@ -537,6 +545,3 @@ func formatDatetimeInput(v any) string {
 	}
 	return fmt.Sprint(v)
 }
-
-// FormFieldErr returns a field error when Errors is set in the view.
-func init() { _ = strconv.Itoa }

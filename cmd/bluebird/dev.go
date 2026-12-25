@@ -1,7 +1,10 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"os"
@@ -169,27 +172,69 @@ func tailwindBinary() (string, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return "", err
 	}
-	url := "https://github.com/tailwindlabs/tailwindcss/releases/download/" + version + "/" + asset
-	fmt.Println("Downloading", url)
-	res, err := http.Get(url)
+	base := "https://github.com/tailwindlabs/tailwindcss/releases/download/" + version + "/"
+	fmt.Println("Downloading", base+asset)
+	return bin, downloadVerified(base, asset, bin)
+}
+
+// downloadVerified downloads base+asset to dst checking it against the
+// sha256sums.txt of the release, so a truncated or altered file is never run.
+func downloadVerified(base, asset, dst string) error {
+	client := &http.Client{Timeout: 10 * time.Minute}
+	get := func(name string) (io.ReadCloser, error) {
+		res, err := client.Get(base + name)
+		if err != nil {
+			return nil, err
+		}
+		if res.StatusCode != http.StatusOK {
+			res.Body.Close()
+			return nil, fmt.Errorf("downloading %s: %s", name, res.Status)
+		}
+		return res.Body, nil
+	}
+	sums, err := get("sha256sums.txt")
 	if err != nil {
-		return "", err
+		return err
 	}
-	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("download failed: %s", res.Status)
-	}
-	tmp := bin + ".part"
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o755)
+	list, err := io.ReadAll(io.LimitReader(sums, 1<<20))
+	sums.Close()
 	if err != nil {
-		return "", err
+		return err
 	}
-	if _, err := f.ReadFrom(res.Body); err != nil {
-		f.Close()
-		return "", err
+	want := ""
+	for _, line := range strings.Split(string(list), "\n") {
+		if f := strings.Fields(line); len(f) == 2 && strings.TrimPrefix(strings.TrimPrefix(f[1], "*"), "./") == asset {
+			want = strings.ToLower(f[0])
+		}
 	}
-	f.Close()
-	return bin, os.Rename(tmp, bin)
+	if want == "" {
+		return fmt.Errorf("no checksum for %s in the release", asset)
+	}
+	body, err := get(asset)
+	if err != nil {
+		return err
+	}
+	defer body.Close()
+	f, err := os.CreateTemp(filepath.Dir(dst), asset+".*.part")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	h := sha256.New()
+	_, err = io.Copy(io.MultiWriter(f, h), body)
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	if got := hex.EncodeToString(h.Sum(nil)); got != want {
+		return fmt.Errorf("%s: wrong checksum (got %s, want %s)", asset, got, want)
+	}
+	if err := os.Chmod(f.Name(), 0o755); err != nil {
+		return err
+	}
+	return os.Rename(f.Name(), dst)
 }
 
 // writeFrameworkSources copies the framework JS and views to .bluebird/framework

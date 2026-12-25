@@ -1,9 +1,7 @@
 package main
 
 import (
-	"fmt"
 	"path/filepath"
-	"strings"
 )
 
 func generateReactAuthPages(force bool) error {
@@ -186,9 +184,21 @@ export default function Account2FA({ enabled, secret, qrSVG, recoveryCodes }: { 
                 {recoveryCodes.map((c) => <div key={c}>{c}</div>)}
               </div>
             )}
-            <button type="button" onClick={() => form.post("/account/2fa/disable")} className="h-9 rounded-md bg-destructive px-4 text-sm font-medium text-destructive-foreground">
-              Desactivar 2FA
-            </button>
+            <form onSubmit={(e) => { e.preventDefault(); void form.post("/account/2fa/disable").catch(() => {}); }} className="flex gap-2">
+              <label htmlFor="f-code" className="sr-only">Código 2FA o de recuperación</label>
+              <input
+                id="f-code"
+                required
+                placeholder="Código 2FA o de recuperación"
+                value={form.data.code}
+                onChange={(e) => form.setData("code", e.target.value)}
+                className="h-9 flex-1 rounded-md border border-input bg-background px-3 font-mono text-sm"
+              />
+              <button type="submit" disabled={form.processing} className="h-9 rounded-md bg-destructive px-4 text-sm font-medium text-destructive-foreground">
+                Desactivar 2FA
+              </button>
+            </form>
+            {form.errors.code && <p className="text-xs text-destructive">{form.errors.code}</p>}
           </>
         ) : (
           <>
@@ -266,287 +276,4 @@ export default function AdminDashboard({ resources = [], twoFactorEnabled = true
 }
 `
 	return writeFile(filepath.Join("resources", "react", "pages", "Admin", "Dashboard.tsx"), []byte(content), force)
-}
-
-func generateReactCrud(d tplData, force bool) error {
-	findExpr := fmt.Sprintf(`id, err := c.ParamInt("id")
-	if err != nil {
-		return models.%s{}, err
-	}
-	return model.Find[models.%s](c, id)`, d.Type, d.Type)
-	if d.UUID {
-		findExpr = fmt.Sprintf(`return model.Find[models.%s](c, c.Param("id"))`, d.Type)
-	}
-
-	// Go handler calling c.React(...) and matching every route in stubs/crud_routes.tmpl.
-	handlerSrc := fmt.Sprintf(`package handlers
-
-import (
-	bluebird "github.com/seip25/bluebird-go"
-	"github.com/seip25/bluebird-go/model"
-	"github.com/seip25/bluebird-go/render"
-	"github.com/seip25/bluebird-go/table"
-
-	"%s/app/models"
-)
-
-// %sInput is what the form may change (anti mass-assignment).
-type %sInput struct {
-	Title  string `+"`"+`json:"title" validate:"trim,required,max=200" label:"Título"`+"`"+`
-	Body   string `+"`"+`json:"body" validate:"max=5000" label:"Descripción"`+"`"+`
-	Active bool   `+"`"+`json:"active"`+"`"+`
-}
-
-func (in %sInput) apply(item *models.%s) {
-	item.Title, item.Body, item.Active = in.Title, in.Body, in.Active
-}
-
-// %sIndex renders the React table page.
-func %sIndex(c *bluebird.Ctx) error {
-	items, err := model.All[models.%s](c)
-	if err != nil {
-		return err
-	}
-	if items == nil {
-		items = []models.%s{}
-	}
-	return c.React("%s/Index", bluebird.M{"items": items}, render.Title("%s"), render.NoIndex())
-}
-
-// %sList is the JSON API: /api/%s?q=&page=&limit=&sort=&dir=
-func %sList(c *bluebird.Ctx) error {
-	q := table.Parse(c.QueryValues(), table.Options{
-		Sortable: []string{"id", "title", "created_at"}, Filterable: []string{"active"},
-		DefaultSort: "id", DefaultDir: "desc", DefaultLimit: 100,
-	})
-	res, err := table.Paginate[models.%s](c, q, "title", "body")
-	if err != nil {
-		return err
-	}
-	return c.JSON(res)
-}
-
-// %sNew renders the empty React creation form.
-func %sNew(c *bluebird.Ctx) error {
-	return c.React("%s/Form", bluebird.M{"item": models.%s{Active: true}, "isEdit": false}, render.Title("Nuevo %s"))
-}
-
-// %sStore creates a record.
-func %sStore(c *bluebird.Ctx) error {
-	in, err := bluebird.Bind[%sInput](c)
-	if err != nil {
-		return err
-	}
-	var item models.%s
-	in.apply(&item)
-	if err := model.Create(c, &item); err != nil {
-		return err
-	}
-	return c.OK("Creado", item)
-}
-
-// %sEdit renders the React edit form for a record.
-func %sEdit(c *bluebird.Ctx) error {
-	item, err := find%s(c)
-	if err != nil {
-		return err
-	}
-	return c.React("%s/Form", bluebird.M{"item": item, "isEdit": true}, render.Title("Editar %s"))
-}
-
-// %sUpdate saves changes to a record.
-func %sUpdate(c *bluebird.Ctx) error {
-	item, err := find%s(c)
-	if err != nil {
-		return err
-	}
-	in, err := bluebird.Bind[%sInput](c)
-	if err != nil {
-		return err
-	}
-	in.apply(&item)
-	if err := model.Save(c, &item); err != nil {
-		return err
-	}
-	return c.OK("Actualizado", item)
-}
-
-// %sDestroy deletes a record (DELETE /api/%s/{id}).
-func %sDestroy(c *bluebird.Ctx) error {
-	item, err := find%s(c)
-	if err != nil {
-		return err
-	}
-	if err := model.Delete(c, &item); err != nil {
-		return err
-	}
-	return c.OK("Eliminado")
-}
-
-func find%s(c *bluebird.Ctx) (models.%s, error) {
-	%s
-}
-`,
-		d.Module,
-		d.Var, d.Var,
-		d.Var, d.Type,
-		d.Plural, d.Plural, d.Type, d.Type, d.Plural, d.Plural,
-		d.Plural, d.Table, d.Plural, d.Type,
-		d.Plural, d.Plural, d.Plural, d.Type, d.Type,
-		d.Plural, d.Plural, d.Var, d.Type,
-		d.Plural, d.Plural, d.Type, d.Plural, d.Type,
-		d.Plural, d.Plural, d.Type, d.Var,
-		d.Plural, d.Table, d.Plural, d.Type,
-		d.Type, d.Type, findExpr,
-	)
-
-	indexTSX := fmt.Sprintf(`import React from "react";
-import { Link, http, visit } from "@bluebird";
-
-export interface %sItem {
-  id: number | string;
-  title?: string;
-  body?: string;
-  active?: boolean;
-  [key: string]: unknown;
-}
-
-export default function %sIndex({ items = [] }: { items?: %sItem[] }) {
-  const remove = async (id: number | string) => {
-    if (!confirm("¿Eliminar este registro?")) return;
-    await http("/api/%s/" + id, { method: "DELETE" });
-    await visit("/%s", { replace: true });
-  };
-
-  return (
-    <div className="mx-auto max-w-5xl px-4 py-8 space-y-6">
-      <div className="flex items-center justify-between">
-        <h1 className="text-2xl font-semibold tracking-tight">%s</h1>
-        <Link href="/%s/new" className="inline-flex h-9 items-center rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground">
-          + Nuevo %s
-        </Link>
-      </div>
-      <div className="overflow-x-auto rounded-xl border border-border bg-card">
-        <table className="w-full text-left text-sm">
-          <thead className="border-b border-border bg-muted/40 text-xs text-muted-foreground">
-            <tr>
-              <th className="px-4 py-3">ID</th>
-              <th className="px-4 py-3">Título</th>
-              <th className="px-4 py-3">Activo</th>
-              <th className="px-4 py-3 text-right">Acciones</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-border">
-            {items.length === 0 ? (
-              <tr><td colSpan={4} className="px-4 py-8 text-center text-muted-foreground">Sin registros.</td></tr>
-            ) : items.map((item) => (
-              <tr key={String(item.id)} className="hover:bg-muted/30">
-                <td className="px-4 py-3 font-mono text-xs">{String(item.id)}</td>
-                <td className="px-4 py-3 font-medium">{String(item.title ?? "")}</td>
-                <td className="px-4 py-3 text-muted-foreground">{item.active ? "Sí" : "No"}</td>
-                <td className="px-4 py-3 text-right space-x-3">
-                  <Link href={`+"`/%s/${item.id}/edit`"+`} className="text-primary hover:underline">Editar</Link>
-                  <button type="button" onClick={() => void remove(item.id)} className="text-destructive hover:underline">Eliminar</button>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </div>
-  );
-}
-`, d.Type, d.Plural, d.Type, d.Table, d.Table, d.Plural, d.Table, d.Type, d.Table)
-
-	formTSX := fmt.Sprintf(`import React from "react";
-import { Link, useForm, visit } from "@bluebird";
-
-export default function %sForm({ item = {}, isEdit = false }: { item?: Record<string, any>; isEdit?: boolean }) {
-  const form = useForm({
-    title: String(item.title ?? ""),
-    body: String(item.body ?? ""),
-    active: item.active === undefined ? true : Boolean(item.active),
-  });
-
-  const onSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (isEdit && item.id) {
-      await form.post("/%s/" + item.id);
-    } else {
-      await form.post("/%s");
-    }
-    await visit("/%s");
-  };
-
-  return (
-    <div className="mx-auto max-w-xl px-4 py-8 space-y-6">
-      <div className="flex items-center justify-between">
-        <h1 className="text-xl font-semibold">{isEdit ? "Editar %s" : "Nuevo %s"}</h1>
-        <Link href="/%s" className="text-sm text-muted-foreground hover:text-foreground">← Volver</Link>
-      </div>
-      <form onSubmit={onSubmit} className="rounded-xl border border-border bg-card p-6 space-y-4">
-        <div>
-          <label htmlFor="f-title" className="block text-sm font-medium">Título</label>
-          <input
-            id="f-title"
-            required
-            value={form.data.title}
-            onChange={(e) => form.setData("title", e.target.value)}
-            className="mt-1 h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
-          />
-          {form.errors.title && <p className="mt-1 text-xs text-destructive">{form.errors.title}</p>}
-        </div>
-        <div>
-          <label htmlFor="f-body" className="block text-sm font-medium">Descripción</label>
-          <textarea
-            id="f-body"
-            rows={4}
-            value={form.data.body}
-            onChange={(e) => form.setData("body", e.target.value)}
-            className="mt-1 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
-          />
-          {form.errors.body && <p className="mt-1 text-xs text-destructive">{form.errors.body}</p>}
-        </div>
-        <label htmlFor="f-active" className="flex items-center gap-2 text-sm cursor-pointer">
-          <input
-            id="f-active"
-            type="checkbox"
-            checked={form.data.active}
-            onChange={(e) => form.setData("active", e.target.checked)}
-            className="h-4 w-4 rounded border-input"
-          />
-          <span>Activo</span>
-        </label>
-        <div className="flex justify-end gap-2">
-          <Link href="/%s" className="inline-flex h-9 items-center rounded-md border border-border px-4 text-sm">Cancelar</Link>
-          <button type="submit" disabled={form.processing} className="h-9 rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground">
-            {form.processing ? "Guardando…" : "Guardar"}
-          </button>
-        </div>
-      </form>
-    </div>
-  );
-}
-`, d.Plural, d.Table, d.Table, d.Table, d.Type, d.Type, d.Table, d.Table)
-
-	if err := writeFile(filepath.Join("app", "handlers", d.Table+".go"), []byte(handlerSrc), force); err != nil {
-		return err
-	}
-	if err := writeFile(filepath.Join("resources", "react", "pages", d.Plural, "Index.tsx"), []byte(indexTSX), force); err != nil {
-		return err
-	}
-	if err := writeFile(filepath.Join("resources", "react", "pages", d.Plural, "Form.tsx"), []byte(formTSX), force); err != nil {
-		return err
-	}
-	return nil
-}
-
-// Helper used by scaffolds to check if --react flag is passed.
-func hasFlag(args []string, name string) bool {
-	for _, a := range args {
-		if a == name || strings.HasPrefix(a, name+"=") {
-			return true
-		}
-	}
-	return false
 }

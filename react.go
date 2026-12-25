@@ -199,7 +199,7 @@ func (c *Ctx) React(component string, props M, opts ...render.Option) error {
 		clientVer := strings.TrimSpace(c.R.Header.Get(reactVersionHeader))
 		if clientVer != "" && version != "" && version != "dev" && clientVer != version {
 			c.W.Header().Set(reactLocationHeader, c.R.URL.RequestURI())
-			c.W.Header().Set("Vary", reactHeader)
+			c.W.Header().Add("Vary", reactHeader)
 			c.W.WriteHeader(http.StatusConflict)
 			return nil
 		}
@@ -270,7 +270,7 @@ func (c *Ctx) React(component string, props M, opts ...render.Option) error {
 		},
 	}
 
-	c.W.Header().Set("Vary", reactHeader)
+	c.W.Header().Add("Vary", reactHeader)
 	if c.IsReact() {
 		c.W.Header().Set(reactHeader, "1")
 		c.W.Header().Set("Cache-Control", "no-store")

@@ -10,6 +10,7 @@ import (
 	"encoding/base32"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -71,13 +72,8 @@ func Code(secret string, t time.Time) (string, error) {
 // Steps <= lastStep are rejected to prevent replay attacks.
 func Verify(secret, code string, t time.Time, lastStep int64) (step int64, ok bool) {
 	clean := strings.TrimSpace(code)
-	if len(clean) != Digits {
+	if !isCode(clean) {
 		return 0, false
-	}
-	for i := 0; i < len(clean); i++ {
-		if clean[i] < '0' || clean[i] > '9' {
-			return 0, false
-		}
 	}
 	key, err := decodeSecret(secret)
 	if err != nil {
@@ -159,6 +155,95 @@ func CheckRecovery(code string, hashes []string) (remaining []string, ok bool) {
 	}
 	return hashes, false
 }
+
+// ─── Two-factor state of an account ──────────────────────────────────────────
+
+// State is the 2FA data stored with an account. Secret is sealed (SealSecret)
+// and Recovery is a JSON list of hashes, so it can be saved as it is.
+//
+// Check does not save anything. The new state must be stored atomically, or two
+// simultaneous requests could use the same code: update only if last_step and
+// recovery still have the old values, and reject the login when no row changed.
+type State struct {
+	Secret   string
+	LastStep int64
+	Recovery string
+}
+
+// Enroll activates 2FA: it verifies the first code of the app against the plain
+// secret and returns the state to store and the recovery codes to show once.
+// ok is false when the code is wrong.
+func Enroll(secret, code string) (st State, recovery []string, ok bool, err error) {
+	step, valid := Verify(secret, code, time.Now(), 0)
+	if !valid {
+		return State{}, nil, false, nil
+	}
+	sealed, err := SealSecret(secret)
+	if err != nil {
+		return State{}, nil, false, err
+	}
+	recovery = RecoveryCodes(8)
+	hashes, err := HashRecovery(recovery)
+	if err != nil {
+		return State{}, nil, false, err
+	}
+	b, err := json.Marshal(hashes)
+	if err != nil {
+		return State{}, nil, false, err
+	}
+	return State{Secret: sealed, LastStep: step, Recovery: string(b)}, recovery, true, nil
+}
+
+// Check verifies a TOTP or recovery code and returns the state with that code
+// consumed. An error means that the stored secret cannot be opened (APP_KEY
+// changed), not that the code is wrong.
+func (s State) Check(code string) (next State, ok bool, err error) {
+	code = strings.ToLower(strings.TrimSpace(code))
+	if isCode(code) {
+		secret, err := OpenSecret(s.Secret)
+		if err != nil {
+			return s, false, fmt.Errorf("otp: the 2FA secret cannot be opened (did APP_KEY change?): %w", err)
+		}
+		step, valid := Verify(secret, code, time.Now(), s.LastStep)
+		if !valid {
+			return s, false, nil
+		}
+		s.LastStep = step
+		return s, true, nil
+	}
+	if s.Recovery == "" || !looksLikeRecovery(code) {
+		return s, false, nil
+	}
+	var hashes []string
+	if err := json.Unmarshal([]byte(s.Recovery), &hashes); err != nil {
+		return s, false, fmt.Errorf("otp: invalid recovery codes: %w", err)
+	}
+	rest, valid := CheckRecovery(code, hashes)
+	if !valid {
+		return s, false, nil
+	}
+	b, err := json.Marshal(rest)
+	if err != nil {
+		return s, false, err
+	}
+	s.Recovery = string(b)
+	return s, true, nil
+}
+
+func isCode(s string) bool {
+	if len(s) != Digits {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// looksLikeRecovery avoids hashing (8 argon2id runs) input that cannot match.
+func looksLikeRecovery(s string) bool { return len(s) == 9 && s[4] == '-' }
 
 // SealSecret encrypts a TOTP secret using auth.Encrypt (AES-256-GCM via APP_KEY).
 func SealSecret(secret string) (string, error) {

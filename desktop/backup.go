@@ -98,6 +98,7 @@ func ListBackups(destDir string) ([]BackupEntry, error) {
 }
 
 // RestoreBackup restores a .db or .db.gz backup atomically onto dbFile.
+// The database must be closed: use db.DB.RestoreFrom to restore one in use.
 // If dbFile already exists, a safety backup copy is created next to it first.
 func RestoreBackup(ctx context.Context, backupPath, dbFile string) error {
 	if _, err := os.Stat(backupPath); err != nil {
@@ -108,7 +109,13 @@ func RestoreBackup(ctx context.Context, backupPath, dbFile string) error {
 	}
 	if _, err := os.Stat(dbFile); err == nil {
 		safety := dbFile + ".pre-restore-" + time.Now().Format("20060102-150405")
-		_ = copyRawFile(dbFile, safety)
+		if err := copyRawFile(dbFile, safety); err != nil {
+			return fmt.Errorf("desktop: safety copy: %w", err)
+		}
+		// Changes that are still in the write-ahead log.
+		if err := copyRawFile(dbFile+"-wal", safety+"-wal"); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("desktop: safety copy: %w", err)
+		}
 	}
 
 	in, err := os.Open(backupPath)
@@ -202,7 +209,7 @@ type ManagementOptions struct {
 
 // RegisterManagementRoutes mounts loopback-only desktop utility endpoints:
 //   - GET  /_bb/desktop/lan          (LAN URL, 6-digit OTP, QR SVG)
-//   - POST /_bb/desktop/lan/rotate   (rotate 6-digit OTP)
+//   - POST /_bb/desktop/lan          (rotate 6-digit OTP)
 //   - GET  /_bb/desktop/preferences  (read JSON preferences)
 //   - POST /_bb/desktop/preferences  (merge and persist JSON preferences)
 //   - GET  /_bb/desktop/backups      (list backups)
@@ -215,7 +222,7 @@ func RegisterManagementRoutes(register func(pattern string, h http.Handler), opt
 	}
 	loopbackOnly := func(h http.HandlerFunc) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if !IsLoopbackRequest(r) {
+			if !IsLoopbackRequest(r) || !isLocalHost(r) {
 				writeJSON(w, http.StatusForbidden, map[string]string{"error": "loopback_only"})
 				return
 			}

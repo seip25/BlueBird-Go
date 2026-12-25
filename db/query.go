@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -346,9 +347,17 @@ func (d *DB) scanMaps(rows *sql.Rows) ([]Row, error) {
 	return out, rows.Err()
 }
 
+var (
+	quotedRe    = regexp.MustCompile("'[^']*'|\"[^\"]*\"|`[^`]*`")
+	writeWordRe = regexp.MustCompile(`\b(INSERT|UPDATE|DELETE|REPLACE|MERGE)\b`)
+)
+
 func isWrite(query string) bool {
 	q := strings.ToUpper(strings.TrimSpace(query))
-	return !(strings.HasPrefix(q, "SELECT") || strings.HasPrefix(q, "WITH") || strings.HasPrefix(q, "PRAGMA") || strings.HasPrefix(q, "EXPLAIN"))
+	if strings.HasPrefix(q, "WITH") { // WITH … INSERT/UPDATE/DELETE
+		return writeWordRe.MatchString(quotedRe.ReplaceAllString(q, "''"))
+	}
+	return !(strings.HasPrefix(q, "SELECT") || strings.HasPrefix(q, "PRAGMA") || strings.HasPrefix(q, "EXPLAIN"))
 }
 
 // QueryError wraps a database error with the query that caused it.

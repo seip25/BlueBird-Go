@@ -417,20 +417,34 @@ func (m *Migrator) Fresh(ctx context.Context) ([]string, error) {
 			return nil, err
 		}
 		defer d.Exec(ctx, "PRAGMA foreign_keys = ON")
-	case db.MySQL:
-		if _, err := d.Exec(ctx, "SET FOREIGN_KEY_CHECKS = 0"); err != nil {
-			return nil, err
-		}
-		defer d.Exec(ctx, "SET FOREIGN_KEY_CHECKS = 1")
 	}
-	for table := range info {
-		stmt := "DROP TABLE IF EXISTS " + d.Quote(table)
-		if d.Dialect() == db.Postgres {
-			stmt += " CASCADE"
+	drop := func(ctx context.Context) error {
+		for table := range info {
+			stmt := "DROP TABLE IF EXISTS " + d.Quote(table)
+			if d.Dialect() == db.Postgres {
+				stmt += " CASCADE"
+			}
+			if _, err := d.Exec(ctx, stmt); err != nil {
+				return err
+			}
 		}
-		if _, err := d.Exec(ctx, stmt); err != nil {
-			return nil, err
-		}
+		return nil
+	}
+	if d.Dialect() == db.MySQL {
+		// The setting belongs to the connection: a transaction keeps the same one
+		// for all the statements.
+		err = d.Tx(ctx, func(ctx context.Context) error {
+			if _, err := d.Exec(ctx, "SET FOREIGN_KEY_CHECKS = 0"); err != nil {
+				return err
+			}
+			defer d.Exec(ctx, "SET FOREIGN_KEY_CHECKS = 1")
+			return drop(ctx)
+		})
+	} else {
+		err = drop(ctx)
+	}
+	if err != nil {
+		return nil, err
 	}
 	return m.Up(ctx)
 }

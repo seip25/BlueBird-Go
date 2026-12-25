@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -19,6 +20,7 @@ import (
 	"github.com/seip25/bluebird-go/config"
 	"github.com/seip25/bluebird-go/db"
 	"github.com/seip25/bluebird-go/desktop"
+	"github.com/seip25/bluebird-go/internal/textutil"
 	"github.com/seip25/bluebird-go/migrate"
 )
 
@@ -58,6 +60,13 @@ func (a *App) RunArgs(args []string) error {
 	}
 	cmd := a.commands[name]
 	if cmd == nil {
+		names := make([]string, 0, len(a.commands))
+		for n := range a.commands {
+			names = append(names, n)
+		}
+		if s := textutil.Closest(name, names); s != "" {
+			return fmt.Errorf("unknown command %q: did you mean %q?", name, s)
+		}
 		a.printHelp()
 		return fmt.Errorf("unknown command %q", name)
 	}
@@ -103,7 +112,7 @@ func (a *App) registerCommands() {
 		if err := fs.Parse(args); err != nil {
 			return err
 		}
-		return a.Serve(ctx, *host+":"+*port)
+		return a.Serve(ctx, net.JoinHostPort(strings.Trim(*host, "[]"), *port))
 	})
 	a.Command("desktop", "Run as a desktop app (local server + browser window in app mode; --lan, --tray)", func(ctx context.Context, args []string) error {
 		fs := flag.NewFlagSet("desktop", flag.ContinueOnError)
@@ -152,8 +161,16 @@ func (a *App) registerCommands() {
 		}
 		if o.OnRestore == nil {
 			o.OnRestore = func(rctx context.Context, backupPath string) error {
-				dbFile := config.Path(config.Get("DB_FILE", "database/app.db"))
-				return desktop.RestoreBackup(rctx, backupPath, dbFile)
+				d := a.DB
+				if d == nil {
+					d = db.Default()
+				}
+				dir := o.BackupDir
+				if dir == "" {
+					dir = filepath.Join(o.DataDir, "backups")
+				}
+				_, err := restoreDB(rctx, d, backupPath, dir)
+				return err
 			}
 		}
 		o.Register = func(p string, h http.Handler) { a.mux.Handle(p, h) }
@@ -270,16 +287,30 @@ func (a *App) registerCommands() {
 		}
 		return err
 	})
-	a.Command("key:generate", "Generate APP_KEY (--write saves it in .env)", func(ctx context.Context, args []string) error {
+	a.Command("key:generate", "Generate APP_KEY (--write saves it in .env; --force replaces an existing one)", func(ctx context.Context, args []string) error {
+		fs := flag.NewFlagSet("key:generate", flag.ContinueOnError)
+		var write bool
+		fs.BoolVar(&write, "write", false, "save it in .env")
+		fs.BoolVar(&write, "w", false, "same as --write")
+		force := fs.Bool("force", false, "replace the current key")
+		if err := fs.Parse(args); err != nil {
+			return err
+		}
 		key := config.GenerateKey()
-		if len(args) > 0 && (args[0] == "--write" || args[0] == "-w") {
-			if err := writeEnvKey(filepath.Join(a.Dir, ".env"), "APP_KEY", key); err != nil {
-				return err
-			}
-			fmt.Println("APP_KEY written to .env")
+		if !write {
+			fmt.Println(key)
 			return nil
 		}
-		fmt.Println(key)
+		file := filepath.Join(a.Dir, ".env")
+		if data, err := os.ReadFile(file); err == nil && !*force {
+			if vals, err := config.Parse(string(data), nil); err == nil && vals["APP_KEY"] != "" {
+				return errors.New(".env already has an APP_KEY. Replacing it logs everyone out and makes the 2FA secrets unreadable; use --force to do it anyway")
+			}
+		}
+		if err := writeEnvKey(file, "APP_KEY", key); err != nil {
+			return err
+		}
+		fmt.Println("APP_KEY written to .env")
 		return nil
 	})
 	a.Command("db:backup", "Copy the SQLite database to storage/backups (--gzip, --keep N, --out file)", func(ctx context.Context, args []string) error {
@@ -345,23 +376,14 @@ func (a *App) registerCommands() {
 		if d.Dialect() != db.SQLite {
 			return errors.New("db:restore supports SQLite only")
 		}
-		dbFile := config.Path(config.Get("DB_FILE", "database/app.db"))
-		if _, err := os.Stat(dbFile); err == nil {
-			safety := config.Path("storage", "backups", "pre-restore-"+time.Now().Format("20060102-150405")+".db")
-			if err := d.BackupTo(ctx, safety); err == nil {
-				fmt.Println("Safety backup:", safety)
-			}
+		safety, err := restoreDB(ctx, d, src, config.Path("storage", "backups"))
+		if safety != "" {
+			fmt.Println("Safety backup:", safety)
 		}
-		_ = d.Close()
-		db.SetDefault(nil)
-
-		if err := restoreSQLiteFile(src, dbFile); err != nil {
+		if err != nil {
 			return err
 		}
-		// Remove stale WAL/SHM sidecars after restoring main DB file.
-		_ = os.Remove(dbFile + "-wal")
-		_ = os.Remove(dbFile + "-shm")
-		fmt.Println("Restored:", dbFile, "from", src)
+		fmt.Println("Restored from", src)
 		return nil
 	})
 	a.Command("version", "Show versions", func(ctx context.Context, args []string) error {
@@ -374,8 +396,6 @@ func (a *App) registerCommands() {
 	})
 }
 
-var envKeyRe = regexp.MustCompile(`(?m)^APP_KEY=.*$`)
-
 func writeEnvKey(file, key, value string) error {
 	data, err := os.ReadFile(file)
 	if err != nil && !os.IsNotExist(err) {
@@ -383,15 +403,19 @@ func writeEnvKey(file, key, value string) error {
 	}
 	line := key + "=" + value
 	s := string(data)
-	if envKeyRe.MatchString(s) {
-		s = envKeyRe.ReplaceAllString(s, line)
+	re := regexp.MustCompile(`(?m)^(?:export )?` + regexp.QuoteMeta(key) + `=.*$`)
+	if re.MatchString(s) {
+		s = re.ReplaceAllLiteralString(s, line)
 	} else {
 		if s != "" && !strings.HasSuffix(s, "\n") {
 			s += "\n"
 		}
 		s += line + "\n"
 	}
-	return os.WriteFile(file, []byte(s), 0o600)
+	if err := os.WriteFile(file, []byte(s), 0o600); err != nil {
+		return err
+	}
+	return os.Chmod(file, 0o600) // WriteFile keeps the mode of an existing file
 }
 
 func gzipFile(src, dst string) error {
@@ -420,41 +444,49 @@ func gzipFile(src, dst string) error {
 	return out.Close()
 }
 
-func restoreSQLiteFile(src, dst string) error {
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-		return err
+// restoreDB replaces the content of d with a .db or .db.gz backup, without
+// closing it. The current data is saved in dir first; when that fails nothing is
+// restored.
+func restoreDB(ctx context.Context, d *db.DB, src, dir string) (safety string, err error) {
+	if strings.HasSuffix(strings.ToLower(src), ".gz") {
+		tmp, err := gunzipTemp(src)
+		if err != nil {
+			return "", fmt.Errorf("db:restore gunzip: %w", err)
+		}
+		defer os.Remove(tmp)
+		src = tmp
 	}
+	safety = filepath.Join(dir, "pre-restore-"+time.Now().Format("20060102-150405")+".db")
+	if err := d.BackupTo(ctx, safety); err != nil {
+		return "", fmt.Errorf("safety backup: %w", err)
+	}
+	return safety, d.RestoreFrom(ctx, src)
+}
+
+func gunzipTemp(src string) (string, error) {
 	in, err := os.Open(src)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer in.Close()
-
-	var reader io.Reader = in
-	if strings.HasSuffix(strings.ToLower(src), ".gz") {
-		gr, err := gzip.NewReader(in)
-		if err != nil {
-			return fmt.Errorf("db:restore gunzip: %w", err)
-		}
-		defer gr.Close()
-		reader = gr
-	}
-
-	tmp, err := os.CreateTemp(filepath.Dir(dst), ".bb-restore-*.tmp")
+	gr, err := gzip.NewReader(in)
 	if err != nil {
-		return err
+		return "", err
 	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-
-	if _, err := io.Copy(tmp, reader); err != nil {
-		_ = tmp.Close()
-		return err
+	defer gr.Close()
+	tmp, err := os.CreateTemp("", "bb-restore-*.db")
+	if err != nil {
+		return "", err
 	}
-	if err := tmp.Close(); err != nil {
-		return err
+	_, err = io.Copy(tmp, gr)
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
 	}
-	return os.Rename(tmpName, dst)
+	if err != nil {
+		_ = os.Remove(tmp.Name())
+		return "", err
+	}
+	return tmp.Name(), nil
 }
 
 func pruneBackups(dir string, keep int) {
@@ -484,4 +516,3 @@ func pruneBackups(dir string, keep int) {
 		_ = os.Remove(list[i].path)
 	}
 }
-

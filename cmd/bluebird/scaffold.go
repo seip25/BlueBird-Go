@@ -38,10 +38,12 @@ type tplData struct {
 	Snake  string // product
 	Soft   bool
 	UUID   bool
+	Fields []modelFieldSpec
+	Mode   string // of make:crud: html | react | api
 }
 
 func renderTpl(name, src string, d tplData) ([]byte, error) {
-	t, err := template.New(name).Delims("[[", "]]").Parse(src)
+	t, err := template.New(name).Delims("[[", "]]").Funcs(template.FuncMap{"add": func(a, b int) int { return a + b }}).Parse(src)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
 	}
@@ -118,6 +120,24 @@ func cmdNew(args []string) error {
 	if preset != "web" && preset != "minimal" && preset != "api" {
 		return fmt.Errorf("unknown template %q (use web, minimal, or api)", *tmpl)
 	}
+	engine := strings.ToLower(strings.TrimSpace(*dbType))
+	switch engine {
+	case "", "sqlite", "sqlite3":
+		engine = "sqlite"
+	case "postgres", "postgresql", "pgsql":
+		engine = "postgres"
+	case "mysql", "mariadb":
+		engine = "mysql"
+	default:
+		return fmt.Errorf("unknown database %q (use sqlite, postgres, or mysql)", *dbType)
+	}
+	language := strings.ToLower(strings.TrimSpace(*lang))
+	if language == "" {
+		language = "es"
+	}
+	if language != "es" && language != "en" {
+		return fmt.Errorf("unknown language %q (use es or en)", *lang)
+	}
 	dir := name
 	base := slugRe.ReplaceAllString(strings.ToLower(filepath.Base(name)), "-")
 	if *module == "" {
@@ -149,7 +169,15 @@ func cmdNew(args []string) error {
 		}
 		switch rel {
 		case "env":
+			out = bytes.Replace(out, []byte("DB_TYPE=sqlite"), []byte("DB_TYPE="+engine), 1)
+			out = bytes.Replace(out, []byte("LANG_DEFAULT=es"), []byte("LANG_DEFAULT="+language), 1)
+			if url := exampleDSN(engine, d.Name); url != "" {
+				out = regexp.MustCompile(`(?m)^# DATABASE_URL=.*$`).ReplaceAllLiteral(out, []byte("DATABASE_URL="+url))
+			}
 			if err := writeFile(filepath.Join(dir, ".env"), out, false); err != nil {
+				return err
+			}
+			if err := os.Chmod(filepath.Join(dir, ".env"), 0o600); err != nil { // it has APP_KEY
 				return err
 			}
 			example := regexp.MustCompile(`(?m)^APP_KEY=.*$`).ReplaceAll(out, []byte("APP_KEY="))
@@ -167,16 +195,15 @@ func cmdNew(args []string) error {
 			return err
 		}
 	}
-	// Apply chosen DB_TYPE and LANG_DEFAULT into .env if non-default.
-	if envBytes, err := os.ReadFile(filepath.Join(dir, ".env")); err == nil {
-		envStr := string(envBytes)
-		if dbNorm := strings.ToLower(strings.TrimSpace(*dbType)); dbNorm != "" && dbNorm != "sqlite" {
-			envStr = strings.Replace(envStr, "DB_TYPE=sqlite", "DB_TYPE="+dbNorm, 1)
+	if pkg := driverPackage(engine); pkg != "" {
+		main := filepath.Join(dir, "main.go")
+		src, err := os.ReadFile(main)
+		if err != nil {
+			return err
 		}
-		if langNorm := strings.ToLower(strings.TrimSpace(*lang)); langNorm != "" && langNorm != "es" {
-			envStr = strings.Replace(envStr, "LANG_DEFAULT=es", "LANG_DEFAULT="+langNorm, 1)
+		if err := os.WriteFile(main, ensureGoImports(src, `_ "`+pkg+`"`), 0o644); err != nil {
+			return err
 		}
-		_ = os.WriteFile(filepath.Join(dir, ".env"), []byte(envStr), 0o600)
 	}
 	if *withReact && preset != "api" {
 		origWD, _ := os.Getwd()
@@ -215,6 +242,18 @@ func cmdNew(args []string) error {
 	if err := inDir("go", "mod", "tidy"); err != nil {
 		return err
 	}
+	if preset == "web" && engine != "sqlite" {
+		fmt.Printf(`
+✓ Project created.
+
+  cd %s
+  (set DATABASE_URL in .env to your %s database)
+  bluebird make:migration create_users && bluebird migrate
+  bluebird dev          # http://localhost:8000 with live reload
+
+`, dir, engine)
+		return nil
+	}
 	if preset == "web" {
 		fmt.Println("\nCreating the database…")
 		if err := inDir("go", "run", ".", "make:migration", "create_users"); err != nil {
@@ -234,6 +273,27 @@ func cmdNew(args []string) error {
 
 `, dir)
 	return nil
+}
+
+// driverPackage is the database/sql driver that the app must import.
+func driverPackage(engine string) string {
+	switch engine {
+	case "postgres":
+		return "github.com/jackc/pgx/v5/stdlib"
+	case "mysql":
+		return "github.com/go-sql-driver/mysql"
+	}
+	return ""
+}
+
+func exampleDSN(engine, name string) string {
+	switch engine {
+	case "postgres":
+		return "postgres://user:pass@127.0.0.1:5432/" + name + "?sslmode=disable"
+	case "mysql":
+		return "user:pass@tcp(127.0.0.1:3306)/" + name + "?parseTime=true"
+	}
+	return ""
 }
 
 func humanize(s string) string {
@@ -332,105 +392,12 @@ func parseGen(name string, args []string) (tplData, *flag.FlagSet, bool, error) 
 
 // ─── make:* ──────────────────────────────────────────────────────────────────
 
-type modelFieldSpec struct {
-	Name     string
-	GoType   string
-	JSONName string
-	Nullable bool
-	Unique   bool
-}
-
-func parseFieldSpecs(raw string) []modelFieldSpec {
-	var out []modelFieldSpec
-	for _, part := range strings.Split(raw, ",") {
-		part = strings.TrimSpace(part)
-		if part == "" {
-			continue
-		}
-		name, typ, _ := strings.Cut(part, ":")
-		name = strings.TrimSpace(name)
-		typ = strings.TrimSpace(typ)
-		if name == "" {
-			continue
-		}
-		if typ == "" {
-			typ = "string"
-		}
-		nullable := strings.Contains(typ, "?")
-		unique := strings.Contains(typ, "!")
-		typ = strings.TrimRight(typ, "?!")
-		goType := "string"
-		switch strings.ToLower(typ) {
-		case "int", "integer", "int64":
-			goType = "int64"
-		case "float", "float64", "decimal", "number":
-			goType = "float64"
-		case "bool", "boolean":
-			goType = "bool"
-		case "time", "datetime", "date":
-			goType = "time.Time"
-		default:
-			goType = "string"
-		}
-		if nullable {
-			goType = "*" + goType
-		}
-		pascal := model.Pascal(name)
-		out = append(out, modelFieldSpec{
-			Name:     pascal,
-			GoType:   goType,
-			JSONName: validate.Snake(pascal),
-			Nullable: nullable,
-			Unique:   unique,
-		})
-	}
-	return out
-}
-
-func renderCustomModel(d tplData, fields []modelFieldSpec) []byte {
-	needsTime := false
-	for _, f := range fields {
-		if strings.Contains(f.GoType, "time.Time") {
-			needsTime = true
-		}
-	}
-	var b strings.Builder
-	b.WriteString("package models\n\nimport (\n")
-	if needsTime {
-		b.WriteString("\t\"time\"\n\n")
-	}
-	b.WriteString("\t\"github.com/seip25/bluebird-go/model\"\n)\n\n")
-	fmt.Fprintf(&b, "type %s struct {\n", d.Type)
-	if d.UUID {
-		b.WriteString("\tmodel.UUIDBase\n")
-	} else {
-		b.WriteString("\tmodel.Base\n")
-	}
-	if d.Soft {
-		b.WriteString("\tmodel.SoftDeletes\n")
-	}
-	for _, f := range fields {
-		var dbTags []string
-		if f.Unique {
-			dbTags = append(dbTags, "unique")
-		}
-		tag := fmt.Sprintf(`json:%q`, f.JSONName)
-		if len(dbTags) > 0 {
-			tag += fmt.Sprintf(` db:%q`, strings.Join(dbTags, ","))
-		}
-		fmt.Fprintf(&b, "\t%s %s `%s`\n", f.Name, f.GoType, tag)
-	}
-	b.WriteString("}\n\n")
-	fmt.Fprintf(&b, "func init() { model.Register(&%s{}) }\n", d.Type)
-	return []byte(b.String())
-}
-
 func cmdMakeModel(args []string) error {
 	fset := flag.NewFlagSet("make:model", flag.ContinueOnError)
 	force := fset.Bool("force", false, "overwrite existing files")
 	soft := fset.Bool("soft", false, "add SoftDeletes (deleted_at)")
 	uuid := fset.Bool("uuid", false, "UUID primary key")
-	fieldsRaw := fset.String("fields", "", "comma-separated fields: Name:string,Price:float,SKU:string!,Note:string?")
+	fieldsRaw := fset.String("fields", "", "comma-separated fields: "+fieldsHelp)
 	yes := fset.Bool("yes", false, "skip interactive prompts")
 	fset.BoolVar(yes, "y", false, "skip interactive prompts")
 
@@ -456,15 +423,17 @@ func cmdMakeModel(args []string) error {
 	}
 	d.Soft, d.UUID = *soft, *uuid
 
-	target := filepath.Join("app", "models", d.Snake+".go")
-	if fields := parseFieldSpecs(*fieldsRaw); len(fields) > 0 {
-		if err := writeFile(target, renderCustomModel(d, fields), *force); err != nil {
-			return err
-		}
-	} else {
-		if err := generate(d, *force, map[string]string{"model.go.tmpl": target}); err != nil {
-			return err
-		}
+	if d.Fields, err = parseFieldSpecs(*fieldsRaw); err != nil {
+		return err
+	}
+	if len(d.Fields) == 0 {
+		d.Fields = defaultFields()
+	}
+	if err := generate(d, *force, map[string]string{"model.go.tmpl": modelFile(d)}); err != nil {
+		return err
+	}
+	if err := registerModels(d.Module); err != nil {
+		return err
 	}
 	fmt.Println("\nNext: edit the fields and run `bluebird make:migration` + `bluebird migrate`.")
 	return nil
@@ -518,6 +487,8 @@ func cmdMakeCrud(args []string) error {
 	soft := fset.Bool("soft", false, "add SoftDeletes (deleted_at)")
 	uuid := fset.Bool("uuid", false, "UUID primary key")
 	useReact := fset.Bool("react", false, "generate React (.tsx) pages and c.React() handlers")
+	useAPI := fset.Bool("api", false, "JSON endpoints only, without pages (default when the project has no resources/views)")
+	fieldsRaw := fset.String("fields", "", "comma-separated fields: "+fieldsHelp)
 	yes := fset.Bool("yes", false, "skip interactive prompts")
 	fset.BoolVar(yes, "y", false, "skip interactive prompts")
 
@@ -533,50 +504,73 @@ func cmdMakeCrud(args []string) error {
 	}
 	if raw == "" && !*yes && isInteractiveTerminal() {
 		raw = defaultPrompter.ask("Nombre del modelo para el CRUD (ej. Product)", "")
+		*fieldsRaw = defaultPrompter.ask("Columnas (ej. name:string,price:float,due:date?; vacío = las del modelo o un ejemplo)", *fieldsRaw)
 		*useReact = defaultPrompter.askBool("¿Generar vistas en React (--react)?", hasReactProject())
 	}
 	d, err := names(raw)
 	if err != nil {
 		return err
 	}
-	d.Soft, d.UUID = *soft, *uuid
+	d.Soft, d.UUID, d.Mode = *soft, *uuid, "html"
+	switch _, err := os.Stat(filepath.Join("resources", "views")); {
+	case *useReact && *useAPI:
+		return errors.New("use --react or --api, not both")
+	case *useReact:
+		d.Mode = "react"
+	case *useAPI || os.IsNotExist(err):
+		d.Mode = "api"
+	}
 
-	if *useReact {
-		if err := generate(d, *force, map[string]string{
-			"model.go.tmpl": filepath.Join("app", "models", d.Snake+".go"),
-		}); err != nil {
-			return err
+	// Fields: --fields, else those of the existing model, else an example.
+	if d.Fields, err = parseFieldSpecs(*fieldsRaw); err != nil {
+		return err
+	}
+	if src, err := os.ReadFile(modelFile(d)); err == nil && !*force {
+		if len(d.Fields) > 0 {
+			return fmt.Errorf("%s already exists: remove --fields to use its columns, or add --force to replace it", modelFile(d))
 		}
-		if err := generateReactCrud(d, *force); err != nil {
-			return err
+		if d.Fields, d.UUID, err = modelFields(src, d.Type); err != nil {
+			return fmt.Errorf("%s: %w", modelFile(d), err)
 		}
-	} else {
-		err = generate(d, *force, map[string]string{
-			"model.go.tmpl":        filepath.Join("app", "models", d.Snake+".go"),
-			"crud_handler.go.tmpl": filepath.Join("app", "handlers", d.Table+".go"),
-			"crud_index.html.tmpl": filepath.Join("resources", "views", "pages", d.Table, "index.html"),
-			"crud_form.html.tmpl":  filepath.Join("resources", "views", "pages", d.Table, "form.html"),
-		})
-		if err != nil {
-			return err
-		}
+		fmt.Println("  · using the fields of", modelFile(d))
+	}
+	if len(d.Fields) == 0 {
+		d.Fields = defaultFields()
+	}
+
+	files := map[string]string{
+		"model.go.tmpl":        modelFile(d),
+		"crud_handler.go.tmpl": filepath.Join("app", "handlers", d.Table+".go"),
+	}
+	switch d.Mode {
+	case "html":
+		files["crud_index.html.tmpl"] = filepath.Join("resources", "views", "pages", d.Table, "index.html")
+		files["crud_form.html.tmpl"] = filepath.Join("resources", "views", "pages", d.Table, "form.html")
+	case "react":
+		files["crud_index.tsx.tmpl"] = filepath.Join("resources", "react", "pages", d.Plural, "Index.tsx")
+		files["crud_form.tsx.tmpl"] = filepath.Join("resources", "react", "pages", d.Plural, "Form.tsx")
+	}
+	if err := generate(d, *force, files); err != nil {
+		return err
+	}
+	if err := registerModels(d.Module); err != nil {
+		return err
 	}
 	routes, err := stub("crud_routes.tmpl", d)
 	if err != nil {
 		return err
 	}
-	file := filepath.Join("app", "routes.go")
-	src, err := os.ReadFile(file)
-	if err == nil && bytes.Contains(src, []byte(routesMarker)) && !bytes.Contains(src, []byte("handlers."+d.Plural+"Index")) {
-		src = bytes.Replace(src, []byte("\t"+routesMarker), append(routes, []byte("\t"+routesMarker)...), 1)
-		if err := os.WriteFile(file, src, 0o644); err != nil {
-			return err
-		}
-		fmt.Println("  ~ " + file + " (routes added)")
-	} else {
-		fmt.Printf("\nAdd these routes to app/routes.go:\n\n%s\n", routes)
+	if err := addRoutes(routes, "handlers."+d.Plural+"List", `"`+frameworkModule+`/auth"`, `"`+d.Module+`/app/handlers"`); err != nil {
+		return err
 	}
-	fmt.Printf("\nNext: bluebird make:migration && bluebird migrate → http://localhost:8000/%s\n", d.Table)
+	if _, err := os.Stat(filepath.Join("app", "handlers", "auth.go")); err != nil {
+		fmt.Println("\nThe routes require a logged-in user (auth.Required). There is no login yet: run `bluebird make:auth`, or edit app/routes.go.")
+	}
+	url := "/" + d.Table
+	if d.Mode == "api" {
+		url = "/api" + url
+	}
+	fmt.Printf("\nNext: bluebird make:migration && bluebird migrate → http://localhost:8000%s\n", url)
 	return nil
 }
 
@@ -721,42 +715,21 @@ func cmdMakeAuth(args []string) error {
 		}
 	}
 
-	// Ensure app/app.go registers models if it omitted the blank import.
-	appPath := filepath.Join("app", "app.go")
-	if appSrc, err := os.ReadFile(appPath); err == nil {
-		modelImport := `"` + mod + `/app/models"`
-		if !bytes.Contains(appSrc, []byte(modelImport)) && bytes.Contains(appSrc, []byte("import (")) {
-			appSrc = bytes.Replace(appSrc, []byte("import (\n"), []byte("import (\n\t_ "+modelImport+"\n"), 1)
-			if formatted, err := format.Source(appSrc); err == nil {
-				appSrc = formatted
-			}
-			_ = os.WriteFile(appPath, appSrc, 0o644)
-			fmt.Println("  ~ " + appPath + " (models import added)")
-		}
+	if err := registerModels(mod); err != nil {
+		return err
 	}
 
 	routes, err := stub("auth_routes.tmpl", d)
 	if err != nil {
 		return err
 	}
-	routesPath := filepath.Join("app", "routes.go")
-	if src, err := os.ReadFile(routesPath); err == nil && bytes.Contains(src, []byte(routesMarker)) && !bytes.Contains(src, []byte("handlers.LoginPage")) {
-		src = ensureGoImports(src,
-			`"time"`,
-			`"`+frameworkModule+`/auth"`,
-			`"`+frameworkModule+`/ratelimit"`,
-			`"`+mod+`/app/handlers"`,
-		)
-		src = bytes.Replace(src, []byte("\t"+routesMarker), append(routes, []byte("\t"+routesMarker)...), 1)
-		if formatted, err := format.Source(src); err == nil {
-			src = formatted
-		}
-		if err := os.WriteFile(routesPath, src, 0o644); err != nil {
-			return err
-		}
-		fmt.Println("  ~ " + routesPath + " (auth routes added)")
-	} else {
-		fmt.Printf("\nAdd these routes to app/routes.go:\n\n%s\n", routes)
+	if err := addRoutes(routes, "handlers.LoginPage",
+		`"time"`,
+		`"`+frameworkModule+`/auth"`,
+		`"`+frameworkModule+`/ratelimit"`,
+		`"`+mod+`/app/handlers"`,
+	); err != nil {
+		return err
 	}
 	tidy := exec.Command("go", "mod", "tidy")
 	if err := tidy.Run(); err != nil {
@@ -822,16 +795,59 @@ func cmdMakeAdmin(args []string) error {
 	return nil
 }
 
+var singleImportRe = regexp.MustCompile(`(?m)^import ([^(\n]*"[^"\n]+")[ \t]*$`)
+
+// ensureGoImports adds the imports that src lacks. An import may have a name:
+// `_ "app/models"`.
 func ensureGoImports(src []byte, imports ...string) []byte {
+	if !bytes.Contains(src, []byte("import (\n")) { // import "x" → import ( "x" )
+		src = singleImportRe.ReplaceAll(src, []byte("import (\n\t$1\n)"))
+	}
 	for _, imp := range imports {
-		if bytes.Contains(src, []byte(imp)) {
-			continue
-		}
-		if bytes.Contains(src, []byte("import (")) {
+		if !bytes.Contains(src, []byte(imp[strings.Index(imp, `"`):])) {
 			src = bytes.Replace(src, []byte("import (\n"), []byte("import (\n\t"+imp+"\n"), 1)
 		}
 	}
+	if formatted, err := format.Source(src); err == nil {
+		src = formatted
+	}
 	return src
+}
+
+// addRoutes inserts routes at the marker of app/routes.go with the imports they
+// need, or prints them when the file has no marker or already has them.
+func addRoutes(routes []byte, already string, imports ...string) error {
+	file := filepath.Join("app", "routes.go")
+	src, err := os.ReadFile(file)
+	if err == nil && bytes.Contains(src, []byte(already)) {
+		fmt.Println("  · routes already in", file)
+		return nil
+	}
+	if err != nil || !bytes.Contains(src, []byte("\t"+routesMarker)) {
+		fmt.Printf("\nAdd these routes to app/routes.go:\n\n%s\n", routes)
+		return nil
+	}
+	src = bytes.Replace(src, []byte("\t"+routesMarker), append(bytes.Clone(routes), []byte("\t"+routesMarker)...), 1)
+	if err := os.WriteFile(file, ensureGoImports(src, imports...), 0o644); err != nil {
+		return err
+	}
+	fmt.Println("  ~ " + file + " (routes added)")
+	return nil
+}
+
+// registerModels makes app/app.go import app/models: without it make:migration
+// does not see the models.
+func registerModels(module string) error {
+	file := filepath.Join("app", "app.go")
+	src, err := os.ReadFile(file)
+	if err != nil || bytes.Contains(src, []byte(`"`+module+`/app/models"`)) {
+		return nil // another structure: nothing to do
+	}
+	if err := os.WriteFile(file, ensureGoImports(src, `_ "`+module+`/app/models"`), 0o644); err != nil {
+		return err
+	}
+	fmt.Println("  ~ " + file + " (models import added)")
+	return nil
 }
 
 func skipForPreset(preset, p string) bool {

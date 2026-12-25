@@ -3,9 +3,23 @@
 //
 //	app.Post("/login", login, ratelimit.PerIP(5, time.Minute))
 //	r := ratelimit.New(100, time.Minute).Allow("user:42")
+//
+// A limit per IP does not protect an account: an attacker with many addresses
+// gets a fresh allowance for each one. Where a secret can be guessed (password,
+// 2FA code, OTP) also limit by account, and Reset it when the guess is right:
+//
+//	var attempts = ratelimit.New(10, 15*time.Minute)
+//
+//	if err := c.Throttle(attempts, email); err != nil {
+//		return err // 429
+//	}
+//	// …check the password…
+//	attempts.Reset(email)
 package ratelimit
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"math"
 	"net/http"
@@ -53,6 +67,7 @@ func New(max int, per time.Duration) *Limiter {
 
 // Allow registers one hit for key and reports whether it is allowed.
 func (l *Limiter) Allow(key string) Result {
+	key = shortKey(key)
 	now := time.Now()
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -93,9 +108,19 @@ func (l *Limiter) Allow(key string) Result {
 
 // Reset clears the counter of a key (e.g. after a successful login).
 func (l *Limiter) Reset(key string) {
+	key = shortKey(key)
 	l.mu.Lock()
 	delete(l.keys, key)
 	l.mu.Unlock()
+}
+
+// shortKey bounds the memory used by keys that come from the request.
+func shortKey(key string) string {
+	if len(key) <= 128 {
+		return key
+	}
+	sum := sha256.Sum256([]byte(key))
+	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
 func (l *Limiter) cleanup(now time.Time) {
@@ -119,7 +144,7 @@ type mwConfig struct {
 	message string
 }
 
-// KeyFunc sets how the key is computed (default: client IP).
+// KeyFunc sets how the key is computed (default: client IP, /64 network for IPv6).
 func KeyFunc(fn func(*http.Request) string) Option { return func(c *mwConfig) { c.key = fn } }
 
 // Message sets the 429 message.
@@ -127,7 +152,7 @@ func Message(msg string) Option { return func(c *mwConfig) { c.message = msg } }
 
 // Middleware returns an http middleware using this limiter.
 func (l *Limiter) Middleware(opts ...Option) func(http.Handler) http.Handler {
-	cfg := mwConfig{key: netutil.ClientIP, message: "Too many requests, please try again later."}
+	cfg := mwConfig{key: netutil.RateKey, message: "Too many requests, please try again later."}
 	for _, o := range opts {
 		o(&cfg)
 	}
@@ -155,7 +180,8 @@ func (l *Limiter) Middleware(opts ...Option) func(http.Handler) http.Handler {
 	}
 }
 
-// PerIP is a shortcut: max requests per window per client IP.
+// PerIP is a shortcut: max requests per window per client IP. Add
+// a limit per account (Ctx.Throttle) to routes that check a password or code.
 func PerIP(max int, per time.Duration, opts ...Option) func(http.Handler) http.Handler {
 	return New(max, per).Middleware(opts...)
 }

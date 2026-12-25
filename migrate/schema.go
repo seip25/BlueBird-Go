@@ -176,6 +176,9 @@ func columnDef(dialect string, f *model.Field, forAdd bool) string {
 	b.WriteString(q(dialect, f.Column))
 	b.WriteByte(' ')
 	typ := ColumnType(dialect, f)
+	// Existing rows have nothing to point to: a made-up default (0) breaks the
+	// foreign key, and SQLite rejects the statement. The column accepts NULL.
+	newRef := forAdd && f.References != "" && !f.HasDefault
 	if f.PK && f.Auto {
 		switch dialect {
 		case db.SQLite:
@@ -193,10 +196,11 @@ func columnDef(dialect string, f *model.Field, forAdd bool) string {
 		if dialect != db.SQLite {
 			b.WriteString(" NOT NULL")
 		}
-	} else if !f.Nullable {
+	} else if !f.Nullable && !newRef {
 		b.WriteString(" NOT NULL")
 	}
 	switch {
+	case newRef:
 	case f.HasDefault:
 		b.WriteString(" DEFAULT " + defaultSQL(dialect, f))
 	case forAdd && !f.Nullable && !f.PK:

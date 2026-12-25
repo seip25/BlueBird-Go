@@ -48,7 +48,7 @@ func (c *Ctx) addFlash(m FlashMessage) *Ctx {
 	list, _ := c.store["_bb_flashes"].([]FlashMessage)
 	list = append(list, m)
 	c.store["_bb_flashes"] = list
-	if tok, err := auth.Encrypt(list); err == nil {
+	if tok, err := auth.EncryptFor("flash", list); err == nil {
 		c.SetCookie(&http.Cookie{
 			Name:     flashCookieName,
 			Value:    tok,
@@ -77,7 +77,7 @@ func flashMiddleware(next http.Handler) http.Handler {
 		if r.Header.Get("X-BB-Prefetch") != "1" && !strings.HasPrefix(r.URL.Path, "/_bb/") && !netutil.WantsJSON(r) {
 			if ck, err := r.Cookie(flashCookieName); err == nil && ck.Value != "" {
 				var list []FlashMessage
-				_ = auth.Decrypt(ck.Value, &list)
+				_ = auth.DecryptFor("flash", ck.Value, &list)
 				http.SetCookie(w, &http.Cookie{
 					Name:     flashCookieName,
 					Value:    "",

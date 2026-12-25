@@ -1,0 +1,226 @@
+package app
+
+// Copied by TestGeneratedApps into a project created with `bluebird new` to test
+// the code that the CLI generates.
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/url"
+	"os"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	bluebird "github.com/seip25/bluebird-go"
+	"github.com/seip25/bluebird-go/auth"
+	"github.com/seip25/bluebird-go/db"
+	"github.com/seip25/bluebird-go/mail"
+	"github.com/seip25/bluebird-go/migrate"
+	"github.com/seip25/bluebird-go/model"
+	"github.com/seip25/bluebird-go/otp"
+
+	"web/app/models"
+)
+
+func newApp(t *testing.T) (*bluebird.TestApp, context.Context) {
+	ta := bluebird.NewTestApp(t, bluebird.WithFS(os.DirFS("..")), bluebird.WithConfig(map[string]string{
+		"APP_KEY": strings.Repeat("k", 43), "APP_TIMEZONE": "America/Argentina/Buenos_Aires"}))
+	Routes(ta.App)
+	ctx := ta.Context()
+	for _, m := range []any{&models.User{}, &models.Product{}} {
+		for _, stmt := range migrate.CreateTable(db.SQLite, model.MustMeta(m)) {
+			if _, err := ta.DB.Exec(ctx, stmt); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	return ta, ctx
+}
+
+func newUser(t *testing.T, ctx context.Context, email string) models.User {
+	u := models.User{Name: "Ana", Email: email, Password: "Secreta123!", Role: "user", Active: true}
+	if err := model.Create(ctx, &u); err != nil {
+		t.Fatal(err)
+	}
+	return u
+}
+
+var ips int
+
+// post sends a form from a new IP every time, like an attacker with many.
+func post(ta *bluebird.TestApp, path string, form url.Values, cookies ...*http.Cookie) *bluebird.TestResponse {
+	r := ta.NewRequest(http.MethodPost, path, strings.NewReader(form.Encode()), "Content-Type", "application/x-www-form-urlencoded")
+	ips++
+	r.RemoteAddr = fmt.Sprintf("10.%d.%d.1:999", ips/250, ips%250)
+	for _, c := range cookies {
+		r.AddCookie(c)
+	}
+	return ta.Do(ta.AttachCSRF(r))
+}
+
+func cookies(res *bluebird.TestResponse) []*http.Cookie {
+	return (&http.Response{Header: res.Header()}).Cookies()
+}
+
+func login(ta *bluebird.TestApp, email, pass string) *bluebird.TestResponse {
+	return post(ta, "/login", url.Values{"email": {email}, "password": {pass}, "next": {"/\\evil.com"}})
+}
+
+func TestLoginIsLimitedByAccount(t *testing.T) {
+	ta, ctx := newApp(t)
+	newUser(t, ctx, "ana@example.com")
+	newUser(t, ctx, "eva@example.com")
+	if res := login(ta, "ana@example.com", "Secreta123!"); res.Code >= 400 || strings.Contains(res.String()+res.Header().Get("Location"), "evil") {
+		t.Fatalf("login = %d %s", res.Code, res.String())
+	}
+	for i := 0; i < 10; i++ {
+		if res := login(ta, "ana@example.com", "x"); res.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("attempt %d = %d", i, res.Code)
+		}
+	}
+	if res := login(ta, " ANA@example.com", "Secreta123!"); res.Code != http.StatusTooManyRequests {
+		t.Fatalf("after 10 wrong passwords from 10 addresses = %d", res.Code)
+	}
+	if res := login(ta, "eva@example.com", "Secreta123!"); res.Code >= 400 {
+		t.Fatalf("another account = %d", res.Code)
+	}
+	if a, b := login(ta, "eva@example.com", "x"), login(ta, "nobody@example.com", "x"); a.Code != b.Code {
+		t.Fatalf("the status reveals the emails: %d %d", a.Code, b.Code)
+	}
+}
+
+func TestTwoFactorIsLimitedByAccountAndSingleUse(t *testing.T) {
+	ta, ctx := newApp(t)
+	u := newUser(t, ctx, "tomas@example.com")
+	secret := otp.GenerateSecret()
+	code, _ := otp.Code(secret, time.Now())
+	st, recovery, ok, err := otp.Enroll(secret, code)
+	if err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	u.TOTPEnabled, u.TOTPSecret, u.TOTPLastStep, u.RecoveryCodes = true, st.Secret, st.LastStep, st.Recovery
+	if err := model.Update(ctx, &u, "totp_enabled", "totp_secret", "totp_last_step", "recovery_codes"); err != nil {
+		t.Fatal(err)
+	}
+	second := func(code string) int {
+		res := post(ta, "/login/2fa", url.Values{"code": {code}}, cookies(login(ta, u.Email, "Secreta123!"))...)
+		if loc := res.Header().Get("Location"); strings.HasPrefix(loc, "/login") {
+			t.Fatalf("sent back to %s", loc)
+		}
+		return res.Code
+	}
+	if c := second(recovery[0]); c >= 400 {
+		t.Fatalf("recovery code = %d", c)
+	}
+	if c := second(recovery[0]); c != http.StatusUnprocessableEntity {
+		t.Fatalf("used recovery code = %d", c)
+	}
+	for i := 0; i < 4; i++ {
+		if c := second("000000"); c != http.StatusUnprocessableEntity {
+			t.Fatalf("attempt %d = %d", i, c)
+		}
+	}
+	if c := second(recovery[1]); c != http.StatusTooManyRequests {
+		t.Fatalf("after 5 wrong codes = %d", c)
+	}
+}
+
+func TestPasswordReset(t *testing.T) {
+	ta, ctx := newApp(t)
+	m := mail.New(mail.Config{Driver: "memory"})
+	mail.SetDefault(m)
+	defer mail.SetDefault(nil)
+	u := newUser(t, ctx, "luz@example.com")
+	session := cookies(login(ta, u.Email, "Secreta123!"))
+	dashboard := func() int {
+		r := ta.NewRequest(http.MethodGet, "/dashboard", nil)
+		for _, c := range session {
+			r.AddCookie(c)
+		}
+		return ta.Do(r).Code
+	}
+	if c := dashboard(); c != http.StatusOK {
+		t.Fatalf("dashboard = %d", c)
+	}
+	time.Sleep(1100 * time.Millisecond) // sessions are dated in seconds
+	var codes []int
+	for i := 0; i < 5; i++ {
+		codes = append(codes, post(ta, "/forgot-password", url.Values{"email": {u.Email}}).Code)
+	}
+	codes = append(codes, post(ta, "/forgot-password", url.Values{"email": {"nobody@example.com"}}).Code)
+	for _, c := range codes {
+		if c != codes[0] || c >= 400 {
+			t.Fatalf("different answers: %v", codes)
+		}
+	}
+	time.Sleep(200 * time.Millisecond) // sent in the background
+	sent := m.Sent()
+	if len(sent) != 3 {
+		t.Fatalf("%d emails, want 3 per account", len(sent))
+	}
+	tok := regexp.MustCompile(`token=([^\s"&]+)`).FindStringSubmatch(sent[0].Text)
+	if tok == nil {
+		t.Fatalf("no link in %q", sent[0].Text)
+	}
+	raw, _ := url.QueryUnescape(tok[1])
+	form := url.Values{"token": {raw}, "password": {"Nueva-Clave-9"}, "password_confirmation": {"Nueva-Clave-9"}}
+	if res := post(ta, "/reset-password", form); res.Code >= 400 {
+		t.Fatalf("reset = %d %s", res.Code, res.String())
+	}
+	if res := post(ta, "/reset-password", form); res.Code < 400 {
+		t.Fatal("the link worked twice")
+	}
+	if dashboard() == http.StatusOK {
+		t.Fatal("the old session is still valid")
+	}
+	if res := login(ta, u.Email, "Nueva-Clave-9"); res.Code >= 400 {
+		t.Fatalf("login with the new password = %d", res.Code)
+	}
+}
+
+func TestCrud(t *testing.T) {
+	ta, ctx := newApp(t)
+	id := &auth.Identity{ID: 1, Role: "user"}
+	get := func(path string) string {
+		res := ta.DoAs(id, ta.NewRequest(http.MethodGet, path, nil))
+		if res.Code != http.StatusOK {
+			t.Fatalf("%s = %d %s", path, res.Code, res.String())
+		}
+		return res.String()
+	}
+	send := func(path string, form url.Values) *bluebird.TestResponse {
+		r := ta.NewRequest(http.MethodPost, path, strings.NewReader(form.Encode()), "Content-Type", "application/x-www-form-urlencoded")
+		return ta.DoAs(id, ta.AttachCSRF(r))
+	}
+	if html := get("/products/new"); strings.Contains(html, "&lt;nil&gt;") || strings.Contains(html, "<x-") || !strings.Contains(html, `value="3"`) {
+		t.Fatalf("empty form:\n%s", html)
+	}
+	form := url.Values{"name": {"Mesa"}, "sku": {"A1"}, "price": {"10.5"}, "stock": {"0"}, "due": {"2026-03-01"}, "at": {"2026-03-01T10:30"}}
+	if res := send("/products", form); res.Code >= 400 {
+		t.Fatalf("create = %d %s", res.Code, res.String())
+	}
+	p, err := model.Find[models.Product](ctx, 1)
+	if err != nil || p.Name != "Mesa" || p.Price != 10.5 || p.Stock != 0 || p.Active || p.Mail != nil {
+		t.Fatalf("%+v %v", p, err)
+	}
+	html := get("/products/1/edit")
+	for _, want := range []string{`value="2026-03-01"`, `value="2026-03-01T10:30"`, `value="10.5"`} {
+		if !strings.Contains(html, want) {
+			t.Errorf("edit form without %s", want)
+		}
+	}
+	if !strings.Contains(get("/api/products?q=mes&sort=price&active=0"), `"Mesa"`) {
+		t.Error("the search does not find it")
+	}
+	if res := send("/products", form); res.Code != http.StatusConflict {
+		t.Errorf("repeated sku = %d", res.Code)
+	}
+	form.Del("due")
+	form.Set("mail", "not an email")
+	if res := send("/products/1", form); res.Code != http.StatusUnprocessableEntity {
+		t.Errorf("invalid = %d", res.Code)
+	}
+}

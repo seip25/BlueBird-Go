@@ -79,6 +79,9 @@ func (a *App) defaultErrorHandler(c *Ctx, err error) {
 		code, message, fields = herr.Code, herr.Message, herr.Errors
 	case errors.Is(err, db.ErrNotFound), errors.Is(err, sql.ErrNoRows):
 		code = http.StatusNotFound
+	case db.IsUniqueViolation(err):
+		code = http.StatusConflict
+		a.Logger.Warn("unique violation", "error", err, "method", c.R.Method, "path", c.R.URL.Path)
 	case errors.As(err, &mbe), errors.Is(err, upload.ErrTooLarge):
 		code = http.StatusRequestEntityTooLarge
 		message = err.Error()
@@ -146,6 +149,7 @@ var frameworkMessages = map[string]map[string]string{
 		"bluebird.http.403":   "No tenés permiso para ver esta página.",
 		"bluebird.http.404":   "La página que buscás no existe o fue movida.",
 		"bluebird.http.405":   "Método no permitido.",
+		"bluebird.http.409":   "Ya existe un registro con esos datos.",
 		"bluebird.http.413":   "El archivo o la solicitud es demasiado grande.",
 		"bluebird.http.419":   "La sesión expiró, recargá la página.",
 		"bluebird.http.422":   "Revisá los datos ingresados.",
@@ -155,6 +159,7 @@ var frameworkMessages = map[string]map[string]string{
 		"bluebird.title.404":  "Página no encontrada",
 		"bluebird.title.403":  "Acceso denegado",
 		"bluebird.title.405":  "Método no permitido",
+		"bluebird.title.409":  "Registro duplicado",
 		"bluebird.title.500":  "Error del servidor",
 		"bluebird.title.401":  "No autorizado",
 	},
@@ -166,6 +171,7 @@ var frameworkMessages = map[string]map[string]string{
 		"bluebird.http.403":   "You are not allowed to see this page.",
 		"bluebird.http.404":   "The page you are looking for does not exist.",
 		"bluebird.http.405":   "Method not allowed.",
+		"bluebird.http.409":   "A record with that data already exists.",
 		"bluebird.http.413":   "The file or request is too large.",
 		"bluebird.http.422":   "Please check the highlighted fields.",
 		"bluebird.http.429":   "Too many requests, please wait a moment.",

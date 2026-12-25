@@ -114,7 +114,8 @@ func TestDeployWizardAndConfigRoundtrip(t *testing.T) {
 		deployConfig
 		Release     string
 		FirstDeploy bool
-	}{d2, "20261205120000", true})
+		WithDB      bool
+	}{d2, "20261205120000", true, false})
 	if err != nil {
 		t.Fatal(err)
 	}

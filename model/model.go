@@ -25,6 +25,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -202,15 +203,21 @@ func setTime(f *Field, rv reflect.Value, t time.Time) {
 
 // Create inserts v: applies defaults, timestamps, UUID and hash fields, runs
 // hooks and sets the generated id.
-func Create[T any](ctx context.Context, v *T) error {
+//
+// A field with a zero value gets its default (db:"…,default:x"). keep lists the
+// columns whose zero value is intentional, such as an unchecked checkbox of a
+// field with default:true.
+func Create[T any](ctx context.Context, v *T, keep ...string) error {
 	rv, meta, err := elem(v)
 	if err != nil {
 		return err
 	}
 	d := dbFor(ctx, meta)
 	for _, f := range meta.Fields {
-		if err := f.setDefault(rv); err != nil {
-			return err
+		if !slices.Contains(keep, f.Column) {
+			if err := f.setDefault(rv); err != nil {
+				return err
+			}
 		}
 		if err := hashField(f, rv.FieldByIndex(f.Index)); err != nil {
 			return err

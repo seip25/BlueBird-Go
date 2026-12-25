@@ -12,11 +12,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -24,6 +26,7 @@ var (
 	ErrMissingHeader    = errors.New("webhooks: missing signature header")
 	ErrInvalidSignature = errors.New("webhooks: invalid signature")
 	ErrTimestampExpired = errors.New("webhooks: timestamp outside tolerance")
+	ErrMissingSecret    = errors.New("webhooks: the secret is empty")
 	ErrUnsafeURL        = errors.New("webhooks: destination URL is not allowed")
 )
 
@@ -45,6 +48,9 @@ func SignNative(body []byte, secret string, ts time.Time) (sig string, timestamp
 
 // VerifyNative verifies X-BlueBird-Signature and X-BlueBird-Timestamp within tolerance (default 5m).
 func VerifyNative(r *http.Request, body []byte, secret string, tolerance time.Duration) error {
+	if secret == "" {
+		return ErrMissingSecret
+	}
 	sig := strings.TrimSpace(r.Header.Get(HeaderSignature))
 	tsStr := strings.TrimSpace(r.Header.Get(HeaderTimestamp))
 	if sig == "" || tsStr == "" {
@@ -73,6 +79,9 @@ func VerifyNative(r *http.Request, body []byte, secret string, tolerance time.Du
 
 // VerifyGitHub verifies X-Hub-Signature-256 ("sha256=<hex>") in constant time.
 func VerifyGitHub(r *http.Request, body []byte, secret string) error {
+	if secret == "" {
+		return ErrMissingSecret
+	}
 	sig := strings.TrimSpace(r.Header.Get("X-Hub-Signature-256"))
 	if sig == "" {
 		return ErrMissingHeader
@@ -88,6 +97,9 @@ func VerifyGitHub(r *http.Request, body []byte, secret string) error {
 
 // VerifyStripe verifies the Stripe-Signature header ("t=<unix>,v1=<hex>") in constant time.
 func VerifyStripe(r *http.Request, body []byte, secret string, tolerance time.Duration) error {
+	if secret == "" {
+		return ErrMissingSecret
+	}
 	header := strings.TrimSpace(r.Header.Get("Stripe-Signature"))
 	if header == "" {
 		return ErrMissingHeader
@@ -136,12 +148,25 @@ func VerifyStripe(r *http.Request, body []byte, secret string, tolerance time.Du
 	return ErrInvalidSignature
 }
 
+// maxBody is the largest body VerifyMiddleware reads (GitHub sends up to 25 MB).
+const maxBody = 25 << 20
+
 // VerifyMiddleware wraps a handler to verify incoming webhook signatures and restore r.Body.
 func VerifyMiddleware(provider, secret string, tolerance time.Duration) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			body, err := io.ReadAll(r.Body)
+			if secret == "" { // anyone could sign with an empty secret
+				slog.Error("webhooks: rejected, the secret is not configured", "provider", provider, "path", r.URL.Path)
+				http.Error(w, "webhook not configured", http.StatusInternalServerError)
+				return
+			}
+			body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
 			if err != nil {
+				var mbe *http.MaxBytesError
+				if errors.As(err, &mbe) {
+					http.Error(w, "body too large", http.StatusRequestEntityTooLarge)
+					return
+				}
 				http.Error(w, "invalid body", http.StatusBadRequest)
 				return
 			}
@@ -172,6 +197,9 @@ type SendOptions struct {
 	InitialDelay time.Duration // default 500ms (exponential backoff)
 	Timeout      time.Duration // default 10s per attempt
 	Headers      map[string]string
+	// Client replaces the default one. Unless AllowPrivate is set the destination
+	// is still checked before sending, but only the default client also checks the
+	// address it really connects to.
 	Client       *http.Client
 	AllowPrivate bool // set true only in tests/local dev to allow loopback/private IPs
 }
@@ -181,6 +209,29 @@ type DeliveryResult struct {
 	StatusCode int
 	Attempts   int
 	Body       []byte
+}
+
+// safeClient refuses to connect to private addresses. The check is done on the
+// resolved address of each connection, so a DNS answer that changes after the
+// first check (DNS rebinding) does not get through. Redirects are not followed:
+// they could lead anywhere, and the signed payload would be sent there.
+func safeClient(timeout time.Duration, allowPrivate bool) *http.Client {
+	c := &http.Client{Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	if allowPrivate {
+		return c
+	}
+	d := &net.Dialer{Timeout: timeout, Control: func(_, address string, _ syscall.RawConn) error {
+		host, _, err := net.SplitHostPort(address)
+		if err != nil {
+			return err
+		}
+		if ip := net.ParseIP(host); ip == nil || isPrivateIP(ip) {
+			return ErrUnsafeURL
+		}
+		return nil
+	}}
+	c.Transport = &http.Transport{DialContext: d.DialContext, TLSHandshakeTimeout: timeout, DisableKeepAlives: true}
+	return c
 }
 
 // Send delivers a signed JSON payload with exponential backoff retries.
@@ -201,7 +252,7 @@ func Send(ctx context.Context, targetURL string, payload []byte, opts SendOption
 	}
 	client := opts.Client
 	if client == nil {
-		client = &http.Client{Timeout: opts.Timeout}
+		client = safeClient(opts.Timeout, opts.AllowPrivate)
 	}
 
 	var lastErr error
@@ -235,10 +286,13 @@ func Send(ctx context.Context, targetURL string, payload []byte, opts SendOption
 				return &lastRes, nil
 			}
 			lastErr = fmt.Errorf("webhooks: server returned %d", resp.StatusCode)
-			if resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != http.StatusTooManyRequests {
+			if resp.StatusCode >= 300 && resp.StatusCode < 500 && resp.StatusCode != http.StatusTooManyRequests {
 				return &lastRes, lastErr
 			}
 		} else {
+			if errors.Is(err, ErrUnsafeURL) {
+				return &lastRes, ErrUnsafeURL
+			}
 			lastErr = err
 		}
 
@@ -260,7 +314,7 @@ func validateTargetURL(raw string) error {
 		return ErrUnsafeURL
 	}
 	host := strings.ToLower(u.Hostname())
-	if host == "localhost" || strings.HasSuffix(host, ".local") || host == "169.254.169.254" {
+	if host == "localhost" || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".internal") {
 		return ErrUnsafeURL
 	}
 	if ip := net.ParseIP(host); ip != nil && isPrivateIP(ip) {
@@ -276,6 +330,26 @@ func validateTargetURL(raw string) error {
 	return nil
 }
 
+// reservedNets are not private for the net package but are not public either.
+var reservedNets = func() (out []*net.IPNet) {
+	for _, s := range []string{
+		"0.0.0.0/8", "100.64.0.0/10" /* CGNAT */, "192.0.0.0/24", "198.18.0.0/15", "240.0.0.0/4",
+		"64:ff9b::/96", "64:ff9b:1::/48" /* NAT64 */, "2002::/16", /* 6to4 */
+	} {
+		_, n, _ := net.ParseCIDR(s)
+		out = append(out, n)
+	}
+	return out
+}()
+
 func isPrivateIP(ip net.IP) bool {
-	return ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified()
+	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsMulticast() || ip.IsUnspecified() {
+		return true
+	}
+	for _, n := range reservedNets {
+		if n.Contains(ip) {
+			return true
+		}
+	}
+	return false
 }

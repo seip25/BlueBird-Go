@@ -4,7 +4,7 @@
 // Sessions: the identity is serialized and encrypted with AES-256-GCM
 // (authenticated encryption: the client can neither read nor modify it) using
 // a key derived from APP_KEY. Every session has an id that can be revoked
-// (logout, "close all sessions").
+// (logout), and RevokeUser closes every session of a user.
 //
 // APIs: IssueToken returns a JWT (HS256) for mobile apps / scripts that send
 // "Authorization: Bearer <token>". Current() accepts the cookie and Bearer.
@@ -120,9 +120,36 @@ func derive(purpose string) ([]byte, error) {
 
 var b64 = base64.RawURLEncoding
 
+const (
+	sessionPrefix = "v1."
+	sealedPrefix  = "p1."
+)
+
 // Encrypt seals any value with AES-256-GCM (key derived from APP_KEY).
-func Encrypt(v any) (string, error) {
-	key, err := derive("session")
+//
+// Tokens that grant something (password resets, pending logins, invitations…)
+// should use EncryptFor: a token sealed for one purpose is useless for another.
+func Encrypt(v any) (string, error) { return seal("session", sessionPrefix, v) }
+
+// Decrypt opens a value sealed by Encrypt.
+func Decrypt(token string, v any) error { return open("session", sessionPrefix, token, v) }
+
+// EncryptFor is Encrypt bound to a purpose: only DecryptFor with the same
+// purpose opens the token, so a password reset link can never be replayed as a
+// session or as a pending 2FA login.
+//
+//	tok, err := auth.EncryptFor("password-reset", resetToken{…})
+func EncryptFor(purpose string, v any) (string, error) {
+	return seal("seal:"+purpose, sealedPrefix, v)
+}
+
+// DecryptFor opens a value sealed by EncryptFor with the same purpose.
+func DecryptFor(purpose, token string, v any) error {
+	return open("seal:"+purpose, sealedPrefix, token, v)
+}
+
+func seal(purpose, prefix string, v any) (string, error) {
+	key, err := derive(purpose)
 	if err != nil {
 		return "", err
 	}
@@ -137,16 +164,15 @@ func Encrypt(v any) (string, error) {
 		return "", err
 	}
 	sealed := gcm.Seal(nonce, nonce, plain, []byte("bluebird-v1"))
-	return "v1." + b64.EncodeToString(sealed), nil
+	return prefix + b64.EncodeToString(sealed), nil
 }
 
-// Decrypt opens a value sealed by Encrypt.
-func Decrypt(token string, v any) error {
-	key, err := derive("session")
+func open(purpose, prefix, token string, v any) error {
+	key, err := derive(purpose)
 	if err != nil {
 		return err
 	}
-	raw, ok := strings.CutPrefix(token, "v1.")
+	raw, ok := strings.CutPrefix(token, prefix)
 	if !ok {
 		return errors.New("auth: invalid token")
 	}
@@ -207,7 +233,7 @@ func Login(w http.ResponseWriter, id Identity, opts ...Options) (string, error) 
 	d := ttl(o)
 	now := time.Now()
 	id.SessionID = newSessionID()
-	id.IssuedAt = now.Unix()
+	id.IssuedAt = issuedAt(id.ID, now)
 	id.ExpiresAt = now.Add(d).Unix()
 	token, err := Encrypt(id)
 	if err != nil {
@@ -246,8 +272,13 @@ func Logout(w http.ResponseWriter, r *http.Request) {
 func Parse(token string) (*Identity, error) {
 	var id Identity
 	var err error
-	if strings.HasPrefix(token, "v1.") {
+	if strings.HasPrefix(token, sessionPrefix) {
 		err = Decrypt(token, &id)
+		// Encrypt also seals values that are not sessions. Login always sets
+		// these three fields: anything else is some other token.
+		if err == nil && (id.SessionID == "" || id.IssuedAt == 0 || id.ExpiresAt == 0) {
+			err = errors.New("auth: not a session token")
+		}
 	} else {
 		var p *Identity
 		p, err = VerifyJWT(token)
@@ -262,6 +293,9 @@ func Parse(token string) (*Identity, error) {
 		return nil, errors.New("auth: session expired")
 	}
 	if id.SessionID != "" && IsRevoked(id.SessionID) {
+		return nil, errors.New("auth: session revoked")
+	}
+	if cut := userCutoff(id.ID); cut != 0 && id.IssuedAt <= cut {
 		return nil, errors.New("auth: session revoked")
 	}
 	return &id, nil

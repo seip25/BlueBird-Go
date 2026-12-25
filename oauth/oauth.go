@@ -15,12 +15,14 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/seip25/bluebird-go/auth"
 	"github.com/seip25/bluebird-go/config"
+	"github.com/seip25/bluebird-go/netutil"
 )
 
 const stateCookieName = "bb_oauth_state"
@@ -50,12 +52,16 @@ type ProviderConfig struct {
 
 // UserInfo is the normalized profile returned by Callback.
 type UserInfo struct {
-	Provider  string         `json:"provider"`
-	ID        string         `json:"id"`
-	Email     string         `json:"email"`
-	Name      string         `json:"name"`
-	AvatarURL string         `json:"avatar_url,omitempty"`
-	Raw       map[string]any `json:"raw,omitempty"`
+	Provider string `json:"provider"`
+	ID       string `json:"id"`
+	Email    string `json:"email"`
+	// EmailVerified: the provider confirmed that the user owns Email. Link the
+	// login to an existing account by email only when it is true; otherwise
+	// anyone could register that address at the provider and take the account.
+	EmailVerified bool           `json:"email_verified"`
+	Name          string         `json:"name"`
+	AvatarURL     string         `json:"avatar_url,omitempty"`
+	Raw           map[string]any `json:"raw,omitempty"`
 }
 
 // Result holds the normalized profile, provider tokens, and optional post-login path.
@@ -154,7 +160,7 @@ func (f *Flow) Begin(w http.ResponseWriter, r *http.Request) (string, error) {
 	}
 	next := sanitizeNext(r.URL.Query().Get("next"))
 
-	sealed, err := auth.Encrypt(oauthState{
+	sealed, err := auth.EncryptFor("oauth-state", oauthState{
 		State:    state,
 		Verifier: verifier,
 		Provider: f.cfg.Name,
@@ -236,7 +242,7 @@ func (f *Flow) Callback(w http.ResponseWriter, r *http.Request) (*Result, error)
 		return nil, ErrMissingState
 	}
 	var st oauthState
-	if err := auth.Decrypt(ck.Value, &st); err != nil {
+	if err := auth.DecryptFor("oauth-state", ck.Value, &st); err != nil {
 		return nil, ErrStateMismatch
 	}
 	if time.Now().Unix() > st.Exp {
@@ -346,10 +352,12 @@ func (f *Flow) fetchUser(ctx context.Context, accessToken string) (UserInfo, err
 		return UserInfo{}, err
 	}
 	u := normalizeUser(f.cfg.Name, raw)
-	if u.Email == "" && f.cfg.EmailURL != "" {
-		if email := f.fetchPrimaryEmail(ctx, f.cfg.EmailURL, accessToken); email != "" {
-			u.Email = email
+	if f.cfg.EmailURL != "" {
+		verified := f.fetchVerifiedEmails(ctx, f.cfg.EmailURL, accessToken)
+		if u.Email == "" && len(verified) > 0 {
+			u.Email = verified[0]
 		}
+		u.EmailVerified = u.Email != "" && slices.ContainsFunc(verified, func(e string) bool { return strings.EqualFold(e, u.Email) })
 	}
 	return u, nil
 }
@@ -382,10 +390,11 @@ func (f *Flow) getJSONMap(ctx context.Context, endpoint, accessToken string) (ma
 	return m, nil
 }
 
-func (f *Flow) fetchPrimaryEmail(ctx context.Context, endpoint, accessToken string) string {
+// fetchVerifiedEmails returns the verified emails, the primary one first.
+func (f *Flow) fetchVerifiedEmails(ctx context.Context, endpoint, accessToken string) (out []string) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return ""
+		return nil
 	}
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 	req.Header.Set("Accept", "application/json")
@@ -393,11 +402,11 @@ func (f *Flow) fetchPrimaryEmail(ctx context.Context, endpoint, accessToken stri
 
 	resp, err := f.client().Do(req)
 	if err != nil {
-		return ""
+		return nil
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return ""
+		return nil
 	}
 	var items []struct {
 		Email    string `json:"email"`
@@ -405,19 +414,16 @@ func (f *Flow) fetchPrimaryEmail(ctx context.Context, endpoint, accessToken stri
 		Verified bool   `json:"verified"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&items); err != nil {
-		return ""
+		return nil
 	}
 	for _, it := range items {
-		if it.Primary && it.Verified {
-			return it.Email
+		if it.Verified && it.Primary {
+			out = append([]string{it.Email}, out...)
+		} else if it.Verified {
+			out = append(out, it.Email)
 		}
 	}
-	for _, it := range items {
-		if it.Verified {
-			return it.Email
-		}
-	}
-	return ""
+	return out
 }
 
 func normalizeUser(provider string, raw map[string]any) UserInfo {
@@ -443,6 +449,12 @@ func normalizeUser(provider string, raw map[string]any) UserInfo {
 
 	u.ID = str("sub", "id")
 	u.Email = str("email")
+	for _, k := range []string{"email_verified", "verified"} { // OIDC, Discord
+		if v, ok := raw[k]; ok && u.Email != "" {
+			u.EmailVerified = v == true || v == "true"
+			break
+		}
+	}
 	u.Name = str("name", "global_name", "username", "login")
 	u.AvatarURL = str("picture", "avatar_url")
 	if provider == "discord" && u.AvatarURL == "" {
@@ -468,9 +480,5 @@ func randomURLSafe(n int) (string, error) {
 }
 
 func sanitizeNext(next string) string {
-	next = strings.TrimSpace(next)
-	if next == "" || !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") || strings.ContainsAny(next, "\r\n\\") {
-		return ""
-	}
-	return next
+	return netutil.LocalPath(strings.TrimSpace(next), "")
 }

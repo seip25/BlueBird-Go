@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -29,6 +30,9 @@ const (
 
 // ErrUnknownJob is returned when a dequeued job has no registered handler.
 var ErrUnknownJob = errors.New("jobs: no handler registered for job")
+
+// ErrRunning is returned by Retry for a job that is running right now.
+var ErrRunning = errors.New("jobs: the job is running")
 
 // HandlerFunc processes a single job payload (JSON bytes).
 type HandlerFunc func(ctx context.Context, payload []byte) error
@@ -68,6 +72,12 @@ type Options struct {
 	MaxBackoff time.Duration
 	// DefaultMaxAttempts sets default retries when not overridden per job (default 3).
 	DefaultMaxAttempts int
+	// Lease is how long a running job may go without a sign of life before another
+	// worker takes it over (default 2m). Workers renew it while the handler runs,
+	// so it only expires when the process died; long jobs are not affected.
+	Lease time.Duration
+	// KeepDone deletes finished jobs older than this (default 0 = keep them all).
+	KeepDone time.Duration
 	// Logger receives worker diagnostics (default slog.Default()).
 	Logger *slog.Logger
 }
@@ -114,9 +124,10 @@ type Queue struct {
 	schemaMu sync.Mutex
 	ready    bool
 
-	claimMu sync.Mutex
-	wg      sync.WaitGroup
-	wake    chan struct{}
+	claimMu     sync.Mutex
+	maintenance time.Time // next run of Recover and Prune (claimMu)
+	wg          sync.WaitGroup
+	wake        chan struct{}
 }
 
 // New creates a persistent Queue backed by d (if nil, resolves from context/db.Default()).
@@ -136,6 +147,9 @@ func New(d *db.DB, opts ...Options) *Queue {
 	}
 	if o.MaxBackoff <= 0 {
 		o.MaxBackoff = 15 * time.Minute
+	}
+	if o.Lease <= 0 {
+		o.Lease = 2 * time.Minute
 	}
 	if o.DefaultMaxAttempts <= 0 {
 		o.DefaultMaxAttempts = 3
@@ -169,23 +183,31 @@ func (q *Queue) EnsureSchema(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	const ddl = `CREATE TABLE IF NOT EXISTS bb_jobs (
-		id TEXT PRIMARY KEY,
-		name TEXT NOT NULL,
-		payload TEXT NOT NULL,
-		status TEXT NOT NULL DEFAULT 'pending',
+	// VARCHAR: MySQL can neither index TEXT columns nor give them a default.
+	ddl := `CREATE TABLE IF NOT EXISTS bb_jobs (
+		id VARCHAR(64) PRIMARY KEY,
+		name VARCHAR(255) NOT NULL,
+		payload ` + map[bool]string{true: "LONGTEXT", false: "TEXT"}[d.Dialect() == db.MySQL] + ` NOT NULL,
+		status VARCHAR(16) NOT NULL DEFAULT 'pending',
 		attempts INTEGER NOT NULL DEFAULT 0,
 		max_attempts INTEGER NOT NULL DEFAULT 3,
 		run_at BIGINT NOT NULL,
-		last_error TEXT NOT NULL DEFAULT '',
+		last_error VARCHAR(2048) NOT NULL DEFAULT '',
 		created_at BIGINT NOT NULL,
-		updated_at BIGINT NOT NULL
-	)`
-	if _, err := d.Exec(ctx, ddl); err != nil {
+		updated_at BIGINT NOT NULL`
+	if d.Dialect() == db.MySQL { // no CREATE INDEX IF NOT EXISTS
+		ddl += `, INDEX idx_bb_jobs_due (status, run_at)`
+	}
+	if _, err := d.Exec(ctx, ddl+")"); err != nil {
 		return fmt.Errorf("jobs: create table: %w", err)
 	}
-	_, _ = d.Exec(ctx, `CREATE INDEX IF NOT EXISTS idx_bb_jobs_due ON bb_jobs (status, run_at)`)
-	q.ready = true
+	if d.Dialect() != db.MySQL {
+		if _, err := d.Exec(ctx, `CREATE INDEX IF NOT EXISTS idx_bb_jobs_due ON bb_jobs (status, run_at)`); err != nil {
+			return fmt.Errorf("jobs: create index: %w", err)
+		}
+	}
+	// Inside a transaction the table disappears if it is rolled back.
+	q.ready = !d.InTx(ctx)
 	return nil
 }
 
@@ -340,6 +362,7 @@ func (q *Queue) claimNext(ctx context.Context) (*Job, error) {
 	if err != nil {
 		return nil, err
 	}
+	q.maintain(ctx)
 	nowMs := time.Now().UnixMilli()
 	rows, err := d.Query(ctx,
 		`SELECT id, name, payload, status, attempts, max_attempts, run_at, last_error, created_at, updated_at
@@ -381,7 +404,9 @@ func (q *Queue) execute(ctx context.Context, j *Job) {
 	if fn == nil {
 		runErr = fmt.Errorf("%w: %s", ErrUnknownJob, j.Name)
 	} else {
+		stop := q.keepAlive(j)
 		func() {
+			defer stop()
 			defer func() {
 				if p := recover(); p != nil {
 					runErr = fmt.Errorf("panic: %v", p)
@@ -391,44 +416,122 @@ func (q *Queue) execute(ctx context.Context, j *Job) {
 		}()
 	}
 
+	now := time.Now()
+	status, runAt, attempts, errMsg := StatusDone, j.RunAt, j.Attempts, ""
+	log := q.opts.Logger.With("id", j.ID, "name", j.Name, "attempt", j.Attempts, "max", j.MaxAttempts)
+	if runErr != nil {
+		errMsg = strings.ToValidUTF8(runErr.Error(), "\uFFFD")
+		if len(errMsg) > 2000 {
+			errMsg = strings.ToValidUTF8(errMsg[:2000], "")
+		}
+		switch {
+		case ctx.Err() != nil:
+			// The app is shutting down: it is not a failure of the job. It runs
+			// again on the next start without losing an attempt.
+			status, runAt, attempts = StatusPending, now, j.Attempts-1
+			log.Info("jobs: job interrupted by shutdown, it will run again")
+		case j.Attempts < j.MaxAttempts && !errors.Is(runErr, ErrUnknownJob):
+			backoff := q.backoffFor(j.Attempts)
+			status, runAt = StatusPending, now.Add(backoff)
+			log.Warn("jobs: job failed, retrying", "backoff", backoff, "error", errMsg)
+		default:
+			status = StatusFailed
+			log.Error("jobs: job permanently failed", "error", errMsg)
+		}
+	}
+	d, err := q.conn(ctx)
+	if err == nil {
+		// Use a background context so a graceful shutdown doesn't strand the job.
+		// The attempt number makes sure that a worker that lost its lease does not
+		// overwrite the result of the one that took the job over.
+		saveCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, err = d.Exec(saveCtx,
+			`UPDATE bb_jobs SET status = ?, attempts = ?, run_at = ?, last_error = ?, updated_at = ? WHERE id = ? AND status = ? AND attempts = ?`,
+			status, attempts, runAt.UnixMilli(), errMsg, now.UnixMilli(), j.ID, StatusRunning, j.Attempts)
+	}
+	if err != nil {
+		log.Error("jobs: the result of the job could not be saved, it may run again", "status", status, "error", err)
+	}
+}
+
+// keepAlive renews the lease of a running job until stop is called.
+func (q *Queue) keepAlive(j *Job) (stop func()) {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		t := time.NewTicker(q.opts.Lease / 4)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				if d, err := q.conn(ctx); err == nil {
+					_, _ = d.Exec(ctx, `UPDATE bb_jobs SET updated_at = ? WHERE id = ? AND status = ? AND attempts = ?`,
+						time.Now().UnixMilli(), j.ID, StatusRunning, j.Attempts)
+				}
+			}
+		}
+	}()
+	return func() { cancel(); <-done }
+}
+
+// maintain recovers abandoned jobs and prunes old ones from time to time.
+func (q *Queue) maintain(ctx context.Context) {
+	if time.Now().Before(q.maintenance) {
+		return
+	}
+	q.maintenance = time.Now().Add(q.opts.Lease / 2)
+	if n, err := q.Recover(ctx); err != nil {
+		q.opts.Logger.Error("jobs: recover", "error", err)
+	} else if n > 0 {
+		q.opts.Logger.Warn("jobs: recovered jobs of a process that died", "jobs", n)
+	}
+	if q.opts.KeepDone > 0 {
+		if _, err := q.Prune(ctx, q.opts.KeepDone); err != nil {
+			q.opts.Logger.Error("jobs: prune", "error", err)
+		}
+	}
+}
+
+// Recover puts back in the queue the jobs left as running by a process that
+// died (their lease expired). Those without attempts left are marked as failed.
+// Workers call it automatically.
+func (q *Queue) Recover(ctx context.Context) (int64, error) {
+	if err := q.EnsureSchema(ctx); err != nil {
+		return 0, err
+	}
 	d, err := q.conn(ctx)
 	if err != nil {
-		return
+		return 0, err
 	}
-	// Use background context for status persistence so graceful cancellation doesn't strand a completed job.
-	saveCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	nowMs := time.Now().UnixMilli()
-
-	if runErr == nil {
-		_, _ = d.Exec(saveCtx,
-			`UPDATE bb_jobs SET status = ?, last_error = '', updated_at = ? WHERE id = ?`,
-			StatusDone, nowMs, j.ID,
-		)
-		return
+	now := time.Now()
+	expired := now.Add(-q.opts.Lease).UnixMilli()
+	failed, err := d.Exec(ctx,
+		`UPDATE bb_jobs SET status = ?, last_error = ?, updated_at = ? WHERE status = ? AND updated_at < ? AND attempts >= max_attempts`,
+		StatusFailed, "the process stopped while running this job", now.UnixMilli(), StatusRunning, expired)
+	if err != nil {
+		return 0, err
 	}
+	requeued, err := d.Exec(ctx,
+		`UPDATE bb_jobs SET status = ?, run_at = ?, updated_at = ? WHERE status = ? AND updated_at < ?`,
+		StatusPending, now.UnixMilli(), now.UnixMilli(), StatusRunning, expired)
+	return failed.RowsAffected + requeued.RowsAffected, err
+}
 
-	errMsg := runErr.Error()
-	if len(errMsg) > 2000 {
-		errMsg = errMsg[:2000]
+// Prune deletes the finished jobs older than age. Failed jobs are kept.
+func (q *Queue) Prune(ctx context.Context, age time.Duration) (int64, error) {
+	if err := q.EnsureSchema(ctx); err != nil {
+		return 0, err
 	}
-
-	if j.Attempts < j.MaxAttempts && !errors.Is(runErr, ErrUnknownJob) {
-		backoff := q.backoffFor(j.Attempts)
-		nextRun := time.Now().Add(backoff).UnixMilli()
-		_, _ = d.Exec(saveCtx,
-			`UPDATE bb_jobs SET status = ?, run_at = ?, last_error = ?, updated_at = ? WHERE id = ?`,
-			StatusPending, nextRun, errMsg, nowMs, j.ID,
-		)
-		q.opts.Logger.Warn("jobs: job failed, retrying", "id", j.ID, "name", j.Name, "attempt", j.Attempts, "max", j.MaxAttempts, "backoff", backoff, "error", errMsg)
-		return
+	d, err := q.conn(ctx)
+	if err != nil {
+		return 0, err
 	}
-
-	_, _ = d.Exec(saveCtx,
-		`UPDATE bb_jobs SET status = ?, last_error = ?, updated_at = ? WHERE id = ?`,
-		StatusFailed, errMsg, nowMs, j.ID,
-	)
-	q.opts.Logger.Error("jobs: job permanently failed", "id", j.ID, "name", j.Name, "attempts", j.Attempts, "error", errMsg)
+	res, err := d.Exec(ctx, `DELETE FROM bb_jobs WHERE status = ? AND updated_at < ?`, StatusDone, time.Now().Add(-age).UnixMilli())
+	return res.RowsAffected, err
 }
 
 func (q *Queue) backoffFor(attempt int) time.Duration {
@@ -498,7 +601,8 @@ func (q *Queue) List(ctx context.Context, status string, limit int) ([]*Job, err
 	return out, nil
 }
 
-// Retry resets a failed job back to pending so workers pick it up immediately.
+// Retry puts a job back in the queue so workers pick it up immediately. A job
+// that is running is not touched (it would run twice): ErrRunning.
 func (q *Queue) Retry(ctx context.Context, id string) error {
 	if err := q.EnsureSchema(ctx); err != nil {
 		return err
@@ -509,14 +613,17 @@ func (q *Queue) Retry(ctx context.Context, id string) error {
 	}
 	nowMs := time.Now().UnixMilli()
 	res, err := d.Exec(ctx,
-		`UPDATE bb_jobs SET status = ?, attempts = 0, run_at = ?, last_error = '', updated_at = ? WHERE id = ?`,
-		StatusPending, nowMs, nowMs, id,
+		`UPDATE bb_jobs SET status = ?, attempts = 0, run_at = ?, last_error = '', updated_at = ? WHERE id = ? AND status <> ?`,
+		StatusPending, nowMs, nowMs, id, StatusRunning,
 	)
 	if err != nil {
 		return err
 	}
 	if res.RowsAffected == 0 {
-		return sql.ErrNoRows
+		if _, err := q.Get(ctx, id); err != nil {
+			return err
+		}
+		return ErrRunning
 	}
 	q.notify()
 	return nil

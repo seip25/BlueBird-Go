@@ -1,11 +1,18 @@
 	// [[.Plural]] (bluebird make:crud [[.Type]])
+	[[- if ne .Mode "api"]]
 	[[.Var]]Pages := a.Group("/[[.Table]]", auth.Required())
 	[[.Var]]Pages.Get("", handlers.[[.Plural]]Index)
 	[[.Var]]Pages.Get("/new", handlers.[[.Plural]]New)
 	[[.Var]]Pages.Post("", handlers.[[.Plural]]Store)
 	[[.Var]]Pages.Get("/{id}/edit", handlers.[[.Plural]]Edit)
 	[[.Var]]Pages.Post("/{id}", handlers.[[.Plural]]Update)
+	[[- end]]
 	[[.Var]]API := a.Group("/api/[[.Table]]", auth.Required())
 	[[.Var]]API.Get("", handlers.[[.Plural]]List)
+	[[- if eq .Mode "api"]]
+	[[.Var]]API.Get("/{id}", handlers.[[.Plural]]Show)
+	[[.Var]]API.Post("", handlers.[[.Plural]]Store)
+	[[.Var]]API.Put("/{id}", handlers.[[.Plural]]Update)
+	[[- end]]
 	[[.Var]]API.Delete("/{id}", handlers.[[.Plural]]Destroy)
 

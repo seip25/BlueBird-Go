@@ -19,6 +19,10 @@ import (
 	"time"
 )
 
+var newlines = strings.NewReplacer("\r\n", "\n", "\r", "\n")
+
+func oneLine(s string) string { return strings.NewReplacer("\r", "", "\n", "").Replace(s) }
+
 // Stream is an open SSE connection.
 type Stream struct {
 	w  http.ResponseWriter
@@ -35,7 +39,9 @@ func New(w http.ResponseWriter, r *http.Request) (*Stream, error) {
 	h.Set("Connection", "keep-alive")
 	h.Set("X-Accel-Buffering", "no") // nginx: do not buffer
 	rc := http.NewResponseController(w)
+	// Without these, READ_TIMEOUT and WRITE_TIMEOUT would cut the stream.
 	_ = rc.SetWriteDeadline(time.Time{})
+	_ = rc.SetReadDeadline(time.Time{})
 	w.WriteHeader(http.StatusOK)
 	if err := rc.Flush(); err != nil {
 		return nil, fmt.Errorf("sse: streaming not supported: %w", err)
@@ -63,9 +69,10 @@ func (s *Stream) Send(event string, data any) error {
 	}
 	var b strings.Builder
 	if event != "" && event != "message" {
-		b.WriteString("event: " + strings.ReplaceAll(event, "\n", "") + "\n")
+		b.WriteString("event: " + oneLine(event) + "\n")
 	}
-	for _, line := range strings.Split(payload, "\n") {
+	// Browsers also end a line at "\r": left as is, the data could add events.
+	for _, line := range strings.Split(newlines.Replace(payload), "\n") {
 		b.WriteString("data: " + line + "\n")
 	}
 	b.WriteString("\n")
@@ -81,7 +88,7 @@ func (s *Stream) Send(event string, data any) error {
 func (s *Stream) Comment(text string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, err := fmt.Fprintf(s.w, ": %s\n\n", text); err != nil {
+	if _, err := fmt.Fprintf(s.w, ": %s\n\n", oneLine(text)); err != nil {
 		return err
 	}
 	return s.rc.Flush()

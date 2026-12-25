@@ -246,10 +246,14 @@ func (m *Mailer) sendSMTP(ctx context.Context, msg Message) error {
 	defer client.Close()
 
 	if strings.ToLower(m.cfg.TLS) == "starttls" {
+		// Without this check, whoever removes STARTTLS from the server answer
+		// would read the messages. Loopback servers (Mailpit, Mailhog) are exempt.
 		if ok, _ := client.Extension("STARTTLS"); ok {
 			if err := client.StartTLS(tlsCfg); err != nil {
 				return fmt.Errorf("mail: starttls: %w", err)
 			}
+		} else if !isLoopback(conn.RemoteAddr()) {
+			return errors.New("mail: the server does not offer STARTTLS (set MAIL_TLS=none to send without encryption)")
 		}
 	}
 	if m.cfg.User != "" {
@@ -280,6 +284,22 @@ func (m *Mailer) sendSMTP(ctx context.Context, msg Message) error {
 	return client.Quit()
 }
 
+func isLoopback(a net.Addr) bool {
+	t, ok := a.(*net.TCPAddr)
+	return ok && t.IP.IsLoopback()
+}
+
+// messageID returns a unique Message-ID; mail without one is often marked as spam.
+func messageID(from string) string {
+	domain := "localhost"
+	if addr, err := extractAddr(from); err == nil {
+		if _, d, ok := strings.Cut(addr, "@"); ok && d != "" {
+			domain = d
+		}
+	}
+	return "<" + strings.ToLower(rand.Text()) + "@" + cleanHeader(domain) + ">"
+}
+
 func buildMIME(cfg Config, msg Message) ([]byte, error) {
 	var b bytes.Buffer
 	fromHeader := formatAddress(cfg.FromName, cfg.From)
@@ -293,6 +313,13 @@ func buildMIME(cfg Config, msg Message) ([]byte, error) {
 	}
 	b.WriteString("Subject: " + encodeHeader(cleanHeader(msg.Subject)) + "\r\n")
 	b.WriteString("Date: " + time.Now().UTC().Format(time.RFC1123Z) + "\r\n")
+	custom := false
+	for k := range msg.Headers {
+		custom = custom || strings.EqualFold(strings.TrimSpace(k), "Message-ID")
+	}
+	if !custom {
+		b.WriteString("Message-ID: " + messageID(cfg.From) + "\r\n")
+	}
 	b.WriteString("MIME-Version: 1.0\r\n")
 	for k, v := range msg.Headers {
 		ck := cleanHeader(k)
